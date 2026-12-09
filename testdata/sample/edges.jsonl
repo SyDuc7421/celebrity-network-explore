@@ -1,0 +1,11 @@
+{"a":"Q1","b":"Q2","t":"spouse"}
+{"a":"Q1","b":"Q500","t":"cast"}
+{"a":"Q3","b":"Q500","t":"cast"}
+{"a":"Q2","b":"Q4","t":"sibling"}
+{"a":"Q4","b":"Q6","t":"sibling"}
+{"a":"Q3","b":"Q600","t":"member"}
+{"a":"Q5","b":"Q600","t":"member"}
+{"a":"Q7","b":"Q5","t":"sibling"}
+{"a":"Q7","b":"Q700","t":"cast"}
+{"a":"Q1","b":"Q999","t":"spouse"}
+{"a":"Q1","b":"Q3","t":"friends"}

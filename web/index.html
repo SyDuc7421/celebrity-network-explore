@@ -1,3 +1,45 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Celebrity Network Explorer</title></head>
-<body><p>placeholder</p></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Celebrity Network Explorer</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1 data-s="title">Celebrity Network Explorer</h1>
+    <p class="tagline" data-s="tagline"></p>
+  </header>
+  <main>
+    <section id="path-section">
+      <h2 data-s="pathHeading"></h2>
+      <form id="path-form" autocomplete="off">
+        <div class="field"><label for="from" data-s="from"></label>
+          <input id="from" type="text" role="combobox" aria-controls="from-list"><ul id="from-list" class="suggest"></ul></div>
+        <div class="field"><label for="to" data-s="to"></label>
+          <input id="to" type="text" role="combobox" aria-controls="to-list"><ul id="to-list" class="suggest"></ul></div>
+        <div class="field"><label for="types" data-s="relationships"></label>
+          <select id="types"><option value="all">All (family, work, teams)</option>
+            <option value="personal">Personal only</option><option value="professional">Professional only</option></select></div>
+        <button type="submit" data-s="findPath"></button>
+      </form>
+      <div id="path-result" aria-live="polite"></div>
+    </section>
+    <section id="network-section">
+      <h2 data-s="networkHeading"></h2>
+      <form id="network-form" autocomplete="off">
+        <div class="field"><label for="who" data-s="person"></label>
+          <input id="who" type="text" role="combobox" aria-controls="who-list"><ul id="who-list" class="suggest"></ul></div>
+        <div class="field"><label for="ntypes" data-s="relationships"></label>
+          <select id="ntypes"><option value="all">All (family, work, teams)</option>
+            <option value="personal">Personal only</option><option value="professional">Professional only</option></select></div>
+        <button type="submit" data-s="showNetwork"></button>
+      </form>
+      <div id="network-result" aria-live="polite"></div>
+    </section>
+  </main>
+  <footer id="footer"></footer>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

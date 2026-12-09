@@ -1,1 +1,37 @@
-// replaced in Task 8
+// All user-facing text lives here so another language can be added later.
+export const S = {
+  title: 'Celebrity Network Explorer',
+  tagline: 'How are two famous people connected? Explore relationships drawn from Wikidata.',
+  pathHeading: 'Shortest path between two people',
+  from: 'From',
+  to: 'To',
+  relationships: 'Relationships',
+  relAll: 'All (family, work, teams)',
+  relPersonal: 'Personal only (family, partners, teachers)',
+  relProfessional: 'Professional only (films, bands, teams)',
+  findPath: 'Find path',
+  searchPlaceholder: 'Type a name…',
+  pickFirst: 'Pick a person from the suggestions for both fields.',
+  searching: 'Searching…',
+  noSuggestions: 'No matches',
+  degrees: (n) => (n === 1 ? '1 degree of separation' : `${n} degrees of separation`),
+  networkHeading: "Explore one person's network",
+  person: 'Person',
+  showNetwork: 'Show network',
+  networkOf: (name) => `Network of ${name}`,
+  hop1: 'Directly connected (1 degree)',
+  hop2: 'Two degrees away',
+  hop3: 'Three degrees away',
+  byType: 'Direct connections by type',
+  bridges: 'Bridge people (open up the most second-degree contacts)',
+  reach: (n) => `reaches ${n}`,
+  none: 'None',
+  requestFailed: 'Something went wrong. Please try again.',
+  footer: (snapshot, people) =>
+    `Data from Wikidata (CC0), snapshot ${snapshot}${people ? ` · ${people.toLocaleString('en-US')} people` : ''}. ` +
+    'Only relationships recorded in Wikidata appear here.',
+  typeNames: {
+    spouse: 'spouse', parent: 'parent', child: 'child', sibling: 'sibling', partner: 'partner',
+    advisor: 'doctoral advisor', student: 'student of', cast: 'film/TV cast', member: 'band/group', team: 'sports team',
+  },
+};

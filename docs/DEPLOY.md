@@ -60,6 +60,13 @@ For ~1–2M people the data must come from the dump, `https://dumps.wikimedia.or
   there; the equivalent static `CGO_ENABLED=0` build and smoke test were run instead.)*
 - Behind a proxy set `-client-ip-header` (e.g. `Fly-Client-IP`) so rate limits apply per real client.
 
+### API surface
+
+Besides search, path and network, the server exposes `/api/graph` (neighbourhood for the sky view) and `k` on
+`/api/path` (alternative routes). Both go through the same protections as the rest: per-IP rate limit, response
+cache, concurrency cap and request timeout. `/api/graph` is capped at 600 nodes per response and `k` at 5, so
+a request for a very popular film or band cannot return an unbounded payload.
+
 ### Server flags
 
 | Flag | Default | Meaning |

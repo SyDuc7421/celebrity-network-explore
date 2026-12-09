@@ -23,6 +23,11 @@ type Step struct {
 type PathOptions struct {
 	Types      TypeMask // 0 means AllTypes
 	MaxVisited int      // 0 means defaultMaxVisited
+
+	// Banned nodes may not appear on the path (never applies to src or dst).
+	Banned map[NodeID]struct{}
+	// NoDirect forbids the edge between src and dst, in either direction.
+	NoDirect bool
 }
 
 // stepDegrees is the number of person-to-person degrees a step adds:
@@ -171,6 +176,14 @@ func (g *Graph) ShortestPath(src, dst NodeID, opt PathOptions) ([]Step, error) {
 				x, y, et = v, u, types[i].Inverse()
 			}
 			if !mask.Has(et) || cur.s.done[v] == cur.s.cur {
+				continue
+			}
+			if v != src && v != dst {
+				if _, banned := opt.Banned[v]; banned {
+					continue
+				}
+			}
+			if opt.NoDirect && ((x == src && y == dst) || (x == dst && y == src)) {
 				continue
 			}
 			var pen int64

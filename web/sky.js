@@ -1,4 +1,4 @@
-// Pure layout and styling for the night-sky views. No DOM: everything here
+// Pure layout and styling for the graph views. No DOM: everything here
 // runs under Node so it can be tested.
 
 const REPULSION = 2400;
@@ -156,9 +156,12 @@ export function reheat(sky, alpha = 0.5) {
   sky.alpha = alpha;
 }
 
-// Star colour by distance from the centre, warm to cool like stellar temperature.
-const DEPTH_COLORS = ['#ffe9a8', '#dbe8ff', '#a9b9f0', '#7f8fc8'];
-const HUB_COLOR = '#c8b6ff';
+// Level colour: white for the selected person, then mint, cyan and indigo. Each step is
+// both darker and a different hue, so "closer = lighter" and levels are told apart at a
+// glance, while every level keeps at least 3:1 contrast on the dark surface.
+// Hubs (films, bands, teams) are neutral grey so they never read as a level.
+const DEPTH_COLORS = ['#ffffff', '#9af5d4', '#2fb3c8', '#5563cc'];
+const HUB_COLOR = '#c9cfdb';
 export function nodeColor(node) {
   if (node.hub) return HUB_COLOR;
   return DEPTH_COLORS[Math.min(Math.max(0, node.depth || 0), DEPTH_COLORS.length - 1)];
@@ -168,16 +171,33 @@ export function nodeStyle(node) {
   const d = Math.max(0, node.depth || 0);
   // 0.86x for a person with one link up to 1.35x for the best connected (log scale); unknown degree = 1x.
   const boost = node.hub || node.degree === undefined ? 1 : 0.75 + 0.6 * Math.min(1, Math.log1p(node.degree) / Math.log(40));
-  const radius = [10, 6, 4.2, 3][Math.min(d, 3)] * boost;
-  const alpha = [1, 0.9, 0.7, 0.55][Math.min(d, 3)];
-  const glow = [26, 14, 8, 4][Math.min(d, 3)];
+  const radius = [14, 9, 6, 4.5][Math.min(d, 3)] * boost;
+  const alpha = [1, 1, 0.92, 0.84][Math.min(d, 3)];
   const ctx = node.context ? 0.5 : 1;
   return {
     radius: (node.hub ? radius + 1 : radius) * (node.context ? 0.8 : 1),
-    alpha: alpha * ctx,
-    glow: node.context ? 0 : glow,
+    alpha: alpha * ctx * (node.hub ? 0.8 : 1), // hubs sit slightly back so the people's levels stand out
     shape: node.hub ? 'diamond' : 'circle',
   };
+}
+
+// Greedy label placement: items are {x, y, w, h} (centre and size, any one unit) in priority
+// order; returns, for each, whether it fits without overlapping an earlier accepted label.
+export function placeLabels(items) {
+  const placed = [];
+  return items.map((it) => {
+    const clash = placed.some((p) => Math.abs(p.x - it.x) * 2 < p.w + it.w && Math.abs(p.y - it.y) * 2 < p.h + it.h);
+    if (!clash) placed.push(it);
+    return !clash;
+  });
+}
+
+// The people worth labelling at a glance: every centre plus the `count` best-connected
+// others (hubs and context nodes are named only on hover).
+export function topPeople(sky, count = 12) {
+  const people = sky.nodes.filter((p) => !p.hub && !p.context && p.depth > 0);
+  people.sort((a, b) => (b.degree - a.degree) || (a.id - b.id));
+  return new Set([...sky.nodes.filter((p) => p.depth === 0 && !p.hub), ...people.slice(0, count)]);
 }
 
 // Pairwise-separated hues for the dark surface #0b1020, from the dataviz

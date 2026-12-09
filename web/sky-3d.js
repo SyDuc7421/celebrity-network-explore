@@ -1,17 +1,15 @@
-// WebGL (three.js) night sky: orbit, zoom, drag stars. Browser only; layout and
+// WebGL (three.js) 3D graph: orbit, zoom, drag nodes. Browser only; layout and
 // styling decisions live in sky.js. Same API as sky-view.js's mountSky.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
-import { buildSky, tick, reheat, nodeStyle, nodeColor, edgeStyle } from './sky.js';
+import { buildSky, tick, reheat, nodeStyle, nodeColor, topPeople, placeLabels, edgeStyle } from './sky.js';
 
-const SURFACE = 0x0b1020;
-const INK = 0xe8ecff;
+const SURFACE = 0x0e1116;
 const FOV = 55;
-const STAR_COUNT = 500;
 const NODE_SCALE = 0.9; // nodeStyle radii are canvas pixels; world units are a bit smaller
-const FLARE_TOP = 0.9; // the brightest tenth of the people get a diffraction flare
-const FLARE_MIN_DEGREE = 4;
+const DISC_SCALE = 2.15; // sprite diameter relative to the node radius (the shape fills ~94% of its texture)
+const DIM = 0.16; // opacity of nodes outside the highlighted level
 const DRAG_PX = 4;
 
 function texture(size, draw) {
@@ -21,29 +19,34 @@ function texture(size, draw) {
   return new THREE.CanvasTexture(c);
 }
 
-// Tight halo: bright core falling off fast, so stars stay crisp instead of fuzzy discs.
-const haloTexture = () => texture(64, (g, n) => {
-  const grad = g.createRadialGradient(n / 2, n / 2, 0, n / 2, n / 2, n / 2);
-  grad.addColorStop(0, 'rgba(255,255,255,1)');
-  grad.addColorStop(0.18, 'rgba(255,255,255,0.55)');
-  grad.addColorStop(0.5, 'rgba(255,255,255,0.14)');
-  grad.addColorStop(1, 'rgba(255,255,255,0)');
-  g.fillStyle = grad;
-  g.fillRect(0, 0, n, n);
+// Flat shapes drawn in white with a dark rim: the sprite colour tints the fill and, being
+// multiplied, turns the rim into a darker shade of it, so touching nodes stay separate.
+const RIM = 'rgb(28,28,28)';
+const discTexture = () => texture(128, (g, n) => {
+  const c = n / 2;
+  g.fillStyle = RIM;
+  g.beginPath();
+  g.arc(c, c, c * 0.94, 0, Math.PI * 2);
+  g.fill();
+  g.fillStyle = '#fff';
+  g.beginPath();
+  g.arc(c, c, c * 0.94 - 9, 0, Math.PI * 2);
+  g.fill();
 });
 
-// Four-point diffraction spikes, like a bright star in a telescope photo.
-const flareTexture = () => texture(128, (g, n) => {
-  g.translate(n / 2, n / 2);
-  for (let i = 0; i < 2; i++) {
-    const grad = g.createLinearGradient(-n / 2, 0, n / 2, 0);
-    grad.addColorStop(0, 'rgba(255,255,255,0)');
-    grad.addColorStop(0.5, 'rgba(255,255,255,0.95)');
-    grad.addColorStop(1, 'rgba(255,255,255,0)');
-    g.fillStyle = grad;
-    g.fillRect(-n / 2, -1.2, n, 2.4);
-    g.rotate(Math.PI / 2);
-  }
+const diamondTexture = () => texture(128, (g, n) => {
+  const c = n / 2;
+  const path = (k) => {
+    g.beginPath();
+    g.moveTo(c, c - c * 0.94 * k); g.lineTo(c + c * 0.8 * k, c); g.lineTo(c, c + c * 0.94 * k); g.lineTo(c - c * 0.8 * k, c);
+    g.closePath();
+  };
+  g.fillStyle = RIM;
+  path(1);
+  g.fill();
+  g.fillStyle = '#fff';
+  path(0.78);
+  g.fill();
 });
 
 const ringTexture = () => texture(128, (g, n) => {
@@ -54,25 +57,8 @@ const ringTexture = () => texture(128, (g, n) => {
   g.stroke();
 });
 
-function starField() {
-  let a = 12345; // deterministic, same LCG as the canvas sky
-  const r = () => { a = (Math.imul(a, 1664525) + 1013904223) >>> 0; return a / 4294967296; };
-  const pos = new Float32Array(STAR_COUNT * 3);
-  for (let i = 0; i < STAR_COUNT; i++) {
-    const z = 2 * r() - 1;
-    const th = r() * Math.PI * 2;
-    const rad = 2600 * (0.8 + 0.4 * r());
-    const k = Math.sqrt(1 - z * z);
-    pos.set([rad * k * Math.cos(th), rad * k * Math.sin(th), rad * z], i * 3);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  const mat = new THREE.PointsMaterial({ color: INK, size: 1.6, sizeAttenuation: false, transparent: true, opacity: 0.55, fog: false });
-  return new THREE.Points(geo, mat);
-}
-
 /**
- * mountSky3D(canvas, {onSelect, onHover, labels}) → {setGraph, setActiveRoute, destroy}.
+ * mountSky3D(canvas, {onSelect, onHover, labels}) → {setGraph, setActiveRoute, setActiveLevel, destroy}.
  * The canvas parent should be position:relative (labels, tooltip and buttons are added to it).
  * Throws if WebGL is unavailable; the caller falls back to the 2D canvas.
  */
@@ -80,7 +66,6 @@ export function mountSky3D(canvas, { onSelect = () => {}, onHover = () => {}, la
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
   renderer.setClearColor(SURFACE);
   const scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(SURFACE, 100, 1000);
   const camera = new THREE.PerspectiveCamera(FOV, 1, 1, 8000);
   const parent = canvas.parentElement;
 
@@ -93,14 +78,11 @@ export function mountSky3D(canvas, { onSelect = () => {}, onHover = () => {}, la
   tip.hidden = true;
   parent.append(tip);
 
-  const halo = haloTexture();
-  const flare = flareTexture();
+  const disc = discTexture();
+  const diamond = diamondTexture();
   const ring = ringTexture();
-  const sphereGeo = new THREE.SphereGeometry(1, 20, 14);
-  const diamondGeo = new THREE.OctahedronGeometry(1.25, 0);
-  scene.add(starField());
 
-  // Registered before OrbitControls so a press on a star can switch the orbit off first.
+  // Registered before OrbitControls so a press on a node can switch the orbit off first.
   canvas.addEventListener('pointerdown', onDown);
   const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true;
@@ -112,11 +94,12 @@ export function mountSky3D(canvas, { onSelect = () => {}, onHover = () => {}, la
   controls.autoRotateSpeed = 0.5;
 
   let sky = null;
-  let objs = []; // per node: {node, mesh, core, size, halo, flare, ring, marker, label, phase}
+  let objs = []; // per node: {node, mesh, base, alpha, size, target, marker, label, always, want}
   let objOf = new Map();
   let groups = []; // per line style: {style, lines, pos, col, edges}
   let neighbours = new Map();
   let hover = null;
+  let activeLevel = null; // depth to highlight, or null
   let drag = null;
   let userMoved = false;
   let w = 0;
@@ -133,7 +116,7 @@ export function mountSky3D(canvas, { onSelect = () => {}, onHover = () => {}, la
     scene.remove(graphGroup);
     graphGroup.traverse((o) => {
       if (o.material) o.material.dispose();
-      if (o.geometry && o.geometry !== sphereGeo && o.geometry !== diamondGeo) o.geometry.dispose();
+      if (o.geometry) o.geometry.dispose();
       if (o.isCSS2DObject) o.element.remove();
     });
     graphGroup = null;
@@ -146,28 +129,23 @@ export function mountSky3D(canvas, { onSelect = () => {}, onHover = () => {}, la
     clearGraph();
     graphGroup = new THREE.Group();
     scene.add(graphGroup);
-    const degrees = sky.nodes.filter((p) => !p.hub && !p.context).map((p) => p.degree).sort((x, y) => x - y);
-    const flareMin = Math.max(FLARE_MIN_DEGREE, degrees[Math.floor(degrees.length * FLARE_TOP)] || 0);
-    const sprite = (map, color, opacity, scale) => {
-      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map, color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false }));
-      sp.scale.setScalar(scale);
-      graphGroup.add(sp);
-      return sp;
-    };
+    const landmarks = topPeople(sky);
     for (const node of sky.nodes) {
       const st = nodeStyle(node);
       const color = new THREE.Color(nodeColor(node));
-      const alpha = Math.min(1, st.alpha);
-      const size = Math.max(1.6, st.radius * NODE_SCALE); // pick radius
-      const core = node.hub ? size * 0.5 : size; // hubs are a small dot inside an orbit ring
-      const mesh = new THREE.Mesh(sphereGeo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: alpha }));
-      mesh.scale.setScalar(core);
+      const size = Math.max(2, st.radius * NODE_SCALE); // also the pick radius
+      // The sprite is the node's visible shape and stands in as its position.
+      const mesh = new THREE.Sprite(new THREE.SpriteMaterial({ map: node.hub ? diamond : disc, color, transparent: true, opacity: st.alpha, depthWrite: false }));
+      const base = size * DISC_SCALE * (node.hub ? 1.25 : 1);
+      mesh.scale.setScalar(base);
+      mesh.renderOrder = 1;
       graphGroup.add(mesh);
-      const o = { node, mesh, core, size, marker: null, phase: node.id * 1.7 };
-      if (node.hub) o.ring = sprite(ring, color, 0.5 * alpha, size * 2.6);
-      else if (!node.context) { o.halo = sprite(halo, color, 0.5 * alpha, size * 5); o.haloBase = 0.5 * alpha; }
-      if (!node.hub && !node.context && (node.depth === 0 || node.degree >= flareMin)) {
-        o.flare = sprite(flare, color, 0.6, size * (node.depth === 0 ? 14 : 10));
+      const o = { node, mesh, base, alpha: st.alpha, size, marker: null, always: landmarks.has(node) };
+      if (node.depth === 0 && !node.hub) { // target ring: this is the selected person
+        o.target = new THREE.Sprite(new THREE.SpriteMaterial({ map: ring, color: 0xffffff, transparent: true, opacity: 0.95, depthWrite: false }));
+        o.target.scale.setScalar(size * 3.1);
+        o.target.renderOrder = 2;
+        graphGroup.add(o.target);
       }
       const el = document.createElement('div');
       el.className = node.depth === 0 ? 'sky3d-label centre' : 'sky3d-label';
@@ -208,38 +186,53 @@ export function mountSky3D(canvas, { onSelect = () => {}, onHover = () => {}, la
 
   // ---- per-frame sync -------------------------------------------------------
 
+  // Show labels in priority order, dropping any that would overlap one already shown.
+  function placeNodeLabels() {
+    camera.updateMatrixWorld();
+    const cands = objs.filter((o) => o.want < 9).sort((a, b) => (a.want - b.want) || (b.node.degree - a.node.degree));
+    const fits = placeLabels(cands.map((o) => {
+      tmp.set(o.node.x, o.node.y, o.node.z).project(camera);
+      return { x: ((tmp.x + 1) / 2) * w, y: ((1 - tmp.y) / 2) * h - 17, w: o.node.name.length * 6.6 + 10, h: 16 };
+    }));
+    for (const o of objs) o.label.visible = false;
+    cands.forEach((o, i) => { o.label.visible = fits[i]; });
+  }
+
   function syncScene() {
-    const many = sky.nodes.length > 40;
-    const t = performance.now();
     for (const o of objs) {
       const { node, mesh, label } = o;
       mesh.position.set(node.x, node.y, node.z);
       const hot = node === hover;
-      mesh.scale.setScalar(o.core * (hot ? 1.25 : 1));
-      for (const sp of [o.halo, o.flare, o.ring]) if (sp) sp.position.copy(mesh.position);
-      if (o.halo) o.halo.material.opacity = o.haloBase * (0.9 + 0.1 * Math.sin(t / 900 + o.phase)); // slow shimmer
-      // Reticle: white ring on hover, gold ring while a star is pinned in place.
+      const dim = activeLevel !== null && node.depth > 0 && node.depth !== activeLevel;
+      mesh.scale.setScalar(o.base * (hot ? 1.2 : 1));
+      mesh.material.opacity = o.alpha * (dim ? DIM : 1);
+      if (o.target) o.target.position.copy(mesh.position);
+      // Reticle: white ring on hover, orange ring while a node is pinned in place.
       if (hot || node.pinned) {
         if (!o.marker) {
           o.marker = new THREE.Sprite(new THREE.SpriteMaterial({ map: ring, transparent: true, depthWrite: false }));
+          o.marker.renderOrder = 3;
           graphGroup.add(o.marker);
         }
-        o.marker.material.color.set(hot ? 0xffffff : 0xffe9a8);
-        o.marker.material.opacity = hot ? 0.95 : 0.7;
-        o.marker.scale.setScalar(o.size * (hot ? 3.8 : 3.2));
+        o.marker.material.color.set(hot ? 0xffffff : 0xff9f5a);
+        o.marker.material.opacity = hot ? 0.95 : 0.85;
+        o.marker.scale.setScalar(o.size * (hot ? 3.4 : 2.8));
         o.marker.position.copy(mesh.position);
       }
       if (o.marker) o.marker.visible = hot || !!node.pinned;
       label.position.set(node.x, node.y, node.z);
       const near = hover && neighbours.get(hover).has(node);
-      label.visible = hot || node.depth === 0 || near || (!many && !node.context);
+      // label priority: hovered, selected person, hovered's neighbours, then the best connected
+      o.want = hot ? 0 : (node.depth === 0 && !node.hub) ? 1 : near ? 2 : (o.always && !dim) ? 3 : 9;
     }
+    placeNodeLabels();
     for (const g of groups) {
       let k = 0;
       for (const e of g.edges) {
         const touches = hover && (e.a === hover || e.b === hover);
-        let level = (e.a.context || e.b.context) ? 0.3 : 0.55;
+        let level = (e.a.context || e.b.context) ? 0.4 : 0.7;
         if (hover) level = touches ? 1 : level * 0.45;
+        if (activeLevel !== null && e.a.depth !== activeLevel && e.b.depth !== activeLevel) level *= 0.25;
         g.pos[k] = e.a.x; g.pos[k + 1] = e.a.y; g.pos[k + 2] = e.a.z;
         g.pos[k + 3] = e.b.x; g.pos[k + 4] = e.b.y; g.pos[k + 5] = e.b.z;
         for (const o of [0, 3]) {
@@ -258,7 +251,7 @@ export function mountSky3D(canvas, { onSelect = () => {}, onHover = () => {}, la
   const dir = new THREE.Vector3();
   const want = new THREE.Vector3();
 
-  function bounds() { // bounding sphere of every star, no allocation
+  function bounds() { // bounding sphere of every node, no allocation
     let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
     for (const p of sky.nodes) {
       x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x);
@@ -276,7 +269,7 @@ export function mountSky3D(canvas, { onSelect = () => {}, onHover = () => {}, la
     return Math.max(150, (s.radius * 1.15) / Math.sin(THREE.MathUtils.degToRad(FOV / 2)));
   }
 
-  // Move the camera toward a view that frames the whole sky; snap=true jumps there.
+  // Move the camera toward a view that frames the whole graph; snap=true jumps there.
   function fit(snap, s) {
     if (!sky || !sky.nodes.length) return;
     centre.copy(s.center);
@@ -297,12 +290,6 @@ export function mountSky3D(canvas, { onSelect = () => {}, onHover = () => {}, la
     controls.autoRotate = false;
   }
 
-  function updateFog(s) {
-    const d = camera.position.distanceTo(controls.target);
-    scene.fog.near = d * 0.7;
-    scene.fog.far = d * 2.4 + s.radius;
-  }
-
   function frame() {
     if (destroyed) return;
     if (w && h && sky) {
@@ -310,7 +297,6 @@ export function mountSky3D(canvas, { onSelect = () => {}, onHover = () => {}, la
       const s = bounds();
       if (!userMoved && !drag) fit(false, s);
       controls.update();
-      updateFog(s);
       syncScene();
       renderer.render(scene, camera);
       labelRenderer.render(scene, camera);
@@ -332,7 +318,7 @@ export function mountSky3D(canvas, { onSelect = () => {}, onHover = () => {}, la
   }
   const setNdc = (pt) => ndc.set((pt.x / w) * 2 - 1, -(pt.y / h) * 2 + 1);
 
-  // Nearest star to the pointer in screen space (generous radius: easy on touch).
+  // Nearest node to the pointer in screen space (generous radius: easy on touch).
   function pick(pt) {
     let best = null;
     let bestScore = Infinity;
@@ -379,8 +365,8 @@ export function mountSky3D(canvas, { onSelect = () => {}, onHover = () => {}, la
     const pt = localPoint(ev);
     const hit = pick(pt);
     if (!hit) return;
-    const centreStar = sky.single && hit.depth === 0; // the centre is anchored at the origin
-    drag = { node: hit, x0: pt.x, y0: pt.y, moved: false, movable: !centreStar };
+    const isCentre = sky.single && hit.depth === 0; // the centre is anchored at the origin
+    drag = { node: hit, x0: pt.x, y0: pt.y, moved: false, movable: !isCentre };
     if (!drag.movable) return; // click-only: let the orbit controls see the press too
     controls.enabled = false;
     camera.getWorldDirection(tmp);
@@ -486,6 +472,7 @@ export function mountSky3D(canvas, { onSelect = () => {}, onHover = () => {}, la
       sky.alpha = 1;
       tick(sky, 100); // most of the cooling up front, so the first frame is already close to its final size
       hover = null;
+      activeLevel = null;
       drag = null;
       userMoved = false;
       controls.autoRotate = true;
@@ -496,7 +483,8 @@ export function mountSky3D(canvas, { onSelect = () => {}, onHover = () => {}, la
       controls.update();
       canvas.dataset.nodes = String(sky.nodes.length);
     },
-    setActiveRoute() {}, // routes are drawn by the 2D sky
+    setActiveLevel(d) { activeLevel = d === null || d === undefined ? null : d; },
+    setActiveRoute() {}, // routes are drawn by the 2D graph
     destroy() {
       destroyed = true;
       renderer.setAnimationLoop(null);
@@ -509,10 +497,8 @@ export function mountSky3D(canvas, { onSelect = () => {}, onHover = () => {}, la
       canvas.removeEventListener('dblclick', onDouble);
       controls.dispose();
       clearGraph();
-      sphereGeo.dispose();
-      diamondGeo.dispose();
-      halo.dispose();
-      flare.dispose();
+      disc.dispose();
+      diamond.dispose();
       ring.dispose();
       renderer.dispose();
       renderer.forceContextLoss();

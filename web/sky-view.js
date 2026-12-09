@@ -1,25 +1,18 @@
-// Canvas drawing and interaction for the night-sky views (browser only; all
+// Canvas drawing and interaction for the 2D graph views (browser only; all
 // layout and styling decisions live in sky.js).
-import { buildSky, tick, settle, hitTest, nodeStyle, nodeColor, edgeStyle, routeStyle } from './sky.js';
+import { buildSky, tick, settle, hitTest, nodeStyle, nodeColor, topPeople, placeLabels, edgeStyle, routeStyle } from './sky.js';
 
-const SURFACE = '#0b1020';
-const INK = '#e8ecff';
-const STAR_COUNT = 90;
-
-function bgStars(count) { // deterministic faint background dots in unit coordinates
-  let a = 12345;
-  const r = () => { a = (Math.imul(a, 1664525) + 1013904223) >>> 0; return a / 4294967296; };
-  return Array.from({ length: count }, () => ({ x: r(), y: r(), s: 0.4 + r() * 1.1, p: r() * 6.28 }));
-}
+const SURFACE = '#0e1116';
+const INK = '#e8ebf2';
+const DIM = 0.16; // opacity of nodes outside the highlighted level
 
 /**
- * mountSky(canvas, {onSelect, onHover}) → {setGraph, setActiveRoute, destroy}.
+ * mountSky(canvas, {onSelect, onHover}) → {setGraph, setActiveRoute, setActiveLevel, destroy}.
  * The canvas parent should be position:relative (a tooltip is added to it).
  */
 export function mountSky(canvas, { onSelect = () => {}, onHover = () => {} } = {}) {
   const ctx = canvas.getContext('2d');
   const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const stars = bgStars(STAR_COUNT);
   const tip = document.createElement('div');
   tip.className = 'sky-tip';
   tip.hidden = true;
@@ -33,6 +26,8 @@ export function mountSky(canvas, { onSelect = () => {}, onHover = () => {} } = {
   let userMoved = false;
   let hover = null;
   let active = null;
+  let level = null; // highlighted level (depth), or null
+  let landmarks = new Set(); // people that always get a label
   let raf = 0;
   let drag = null;
   let destroyed = false;
@@ -47,7 +42,7 @@ export function mountSky(canvas, { onSelect = () => {}, onHover = () => {} } = {
     canvas.width = Math.max(1, Math.round(w * dpr));
     canvas.height = Math.max(1, Math.round(h * dpr));
     if (!userMoved) fit();
-    draw(performance.now());
+    draw();
   }
 
   function fit() {
@@ -64,30 +59,30 @@ export function mountSky(canvas, { onSelect = () => {}, onHover = () => {} } = {
     view = { scale, tx: w / 2 - ((minX + maxX) / 2) * scale, ty: h / 2 - ((minY + maxY) / 2) * scale };
   }
 
-  function drawNode(p, now) {
+  function drawNode(p) {
     const st = nodeStyle(p);
     const { x, y } = toScreen(p.x, p.y);
-    const r = Math.max(2, st.radius * Math.min(1.4, Math.max(0.7, view.scale)));
-    const faded = active !== null && p.depth > 0 && !p.onActive;
-    const tw = reduced ? 1 : 0.85 + 0.15 * Math.sin(now / 700 + p.id * 1.7);
-    const alpha = st.alpha * tw * (faded ? 0.45 : 1);
-    const color = nodeColor(p);
-    if (st.glow > 0) {
-      const g = ctx.createRadialGradient(x, y, 0, x, y, st.glow);
-      g.addColorStop(0, `rgba(255,240,200,${0.35 * alpha})`);
-      g.addColorStop(1, 'rgba(255,240,200,0)');
-      ctx.fillStyle = g;
-      ctx.beginPath(); ctx.arc(x, y, st.glow, 0, Math.PI * 2); ctx.fill();
-    }
-    ctx.globalAlpha = Math.min(1, alpha);
-    ctx.fillStyle = color;
+    const r = Math.max(2.5, st.radius * Math.min(1.4, Math.max(0.7, view.scale)));
+    const faded = (active !== null && p.depth > 0 && !p.onActive) || (level !== null && p.depth > 0 && p.depth !== level);
+    ctx.globalAlpha = Math.min(1, st.alpha) * (faded ? (level !== null ? DIM : 0.45) : 1);
     ctx.beginPath();
     if (st.shape === 'diamond') {
-      ctx.moveTo(x, y - r * 1.2); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r * 1.2); ctx.lineTo(x - r, y); ctx.closePath();
+      ctx.moveTo(x, y - r * 1.25); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r * 1.25); ctx.lineTo(x - r, y); ctx.closePath();
     } else {
       ctx.arc(x, y, r, 0, Math.PI * 2);
     }
+    ctx.fillStyle = nodeColor(p);
     ctx.fill();
+    ctx.lineWidth = 1.6; // dark rim keeps overlapping nodes apart
+    ctx.strokeStyle = SURFACE;
+    ctx.stroke();
+    if (p.depth === 0 && !p.hub) { // target ring around the selected person (or each route end)
+      ctx.beginPath();
+      ctx.arc(x, y, r + 5, 0, Math.PI * 2);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = INK;
+      ctx.stroke();
+    }
     ctx.globalAlpha = 1;
   }
 
@@ -101,17 +96,11 @@ export function mountSky(canvas, { onSelect = () => {}, onHover = () => {} } = {
     ctx.fillText(text, x, y);
   }
 
-  function draw(now) {
+  function draw() {
     if (!w || !h) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = SURFACE;
     ctx.fillRect(0, 0, w, h);
-    for (const s of stars) {
-      const tw = reduced ? 0.6 : 0.45 + 0.35 * Math.sin(now / 900 + s.p);
-      ctx.globalAlpha = tw * 0.7;
-      ctx.fillStyle = INK;
-      ctx.fillRect(s.x * w, s.y * h, s.s, s.s);
-    }
     ctx.globalAlpha = 1;
     if (!sky) return;
 
@@ -137,6 +126,7 @@ export function mountSky(canvas, { onSelect = () => {}, onHover = () => {} } = {
         alpha = touchesHover ? 0.95 : (e.a.context || e.b.context) ? 0.18 : 0.38;
         if (touchesHover) width = 1.8;
         if (active !== null) alpha *= 0.5;
+        if (level !== null && e.a.depth !== level && e.b.depth !== level) alpha *= 0.25;
       }
       ctx.globalAlpha = alpha;
       ctx.strokeStyle = color;
@@ -150,25 +140,35 @@ export function mountSky(canvas, { onSelect = () => {}, onHover = () => {} } = {
     }
     ctx.setLineDash([]);
     ctx.globalAlpha = 1;
-    for (const p of sky.nodes) drawNode(p, now);
+    for (const p of sky.nodes) drawNode(p);
 
+    // Labels in priority order (hovered, selected person, active route, best connected); skip any that overlap.
     const many = sky.nodes.length > 40;
+    const cands = [];
     for (const p of sky.nodes) {
-      const show = p === hover || p.depth === 0 || (!many && !p.context) || (p.onActive && !p.context);
-      if (!show) continue;
-      const { x, y } = toScreen(p.x, p.y);
-      label(p.name, x, y - nodeStyle(p).radius - 7, p.depth === 0);
+      const dim = level !== null && p.depth > 0 && p.depth !== level;
+      const want = p === hover ? 0 : p.depth === 0 && !p.hub ? 1 : dim ? 9
+        : (p.onActive && !p.context) ? 2 : (landmarks.has(p) || (!many && !p.context && !p.hub)) ? 3 : 9;
+      if (want < 9) cands.push({ p, want });
     }
+    cands.sort((a, b) => (a.want - b.want) || (b.p.degree - a.p.degree));
+    ctx.font = '600 12px system-ui, sans-serif';
+    const items = cands.map(({ p }) => {
+      const { x, y } = toScreen(p.x, p.y);
+      const r = nodeStyle(p).radius * (p.depth === 0 ? 1.4 : 1);
+      return { x, y: y - r - 13, w: ctx.measureText(p.name).width + 6, h: 16, by: y - r - (p.depth === 0 ? 12 : 7) };
+    });
+    placeLabels(items).forEach((ok, i) => { if (ok) label(cands[i].p.name, items[i].x, items[i].by, cands[i].p.depth === 0); });
   }
 
-  function frame(now) {
+  function frame() {
     raf = 0;
     if (destroyed) return;
     if (sky && sky.alpha >= 0.01) {
       tick(sky, 2);
       if (!userMoved) fit();
     }
-    draw(now);
+    draw();
     canvas.dataset.loop = 'running';
     raf = requestAnimationFrame(frame);
   }
@@ -203,7 +203,7 @@ export function mountSky(canvas, { onSelect = () => {}, onHover = () => {} } = {
         view.tx = drag.tx + (pt.x - drag.x0);
         view.ty = drag.ty + (pt.y - drag.y0);
         userMoved = true;
-        if (reduced) draw(performance.now());
+        if (reduced) draw();
       }
       return;
     }
@@ -214,7 +214,7 @@ export function mountSky(canvas, { onSelect = () => {}, onHover = () => {} } = {
       hover = hit;
       canvas.style.cursor = hit && !hit.hub ? 'pointer' : 'grab';
       onHover(hit);
-      if (reduced) draw(performance.now());
+      if (reduced) draw();
     }
     showTip(hit, pt.x, pt.y);
   }
@@ -237,7 +237,7 @@ export function mountSky(canvas, { onSelect = () => {}, onHover = () => {} } = {
     hover = null;
     tip.hidden = true;
     onHover(null);
-    if (reduced) draw(performance.now());
+    if (reduced) draw();
   }
   function onWheel(ev) {
     ev.preventDefault();
@@ -247,7 +247,7 @@ export function mountSky(canvas, { onSelect = () => {}, onHover = () => {} } = {
     const k = next / view.scale;
     view = { scale: next, tx: pt.x - (pt.x - view.tx) * k, ty: pt.y - (pt.y - view.ty) * k };
     userMoved = true;
-    if (reduced) draw(performance.now());
+    if (reduced) draw();
   }
 
   canvas.addEventListener('pointermove', onMove);
@@ -267,8 +267,10 @@ export function mountSky(canvas, { onSelect = () => {}, onHover = () => {} } = {
   return {
     setGraph(graph) {
       sky = buildSky(graph, { seed: 1 });
+      landmarks = topPeople(sky);
       hover = null;
       active = null;
+      level = null;
       userMoved = false;
       tip.hidden = true;
       canvas.dataset.nodes = String(sky.nodes.length);
@@ -280,11 +282,15 @@ export function mountSky(canvas, { onSelect = () => {}, onHover = () => {} } = {
         startLoop();
       }
       fit();
-      draw(performance.now());
+      draw();
+    },
+    setActiveLevel(d) {
+      level = d === null || d === undefined ? null : d;
+      if (reduced) draw();
     },
     setActiveRoute(i) {
       active = i === null || i === undefined ? null : i;
-      if (reduced) draw(performance.now());
+      if (reduced) draw();
     },
     destroy() {
       destroyed = true;

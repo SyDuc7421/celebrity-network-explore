@@ -1,6 +1,6 @@
 import { S } from './strings.js';
 import { mountSky } from './sky-view.js';
-import { mergeRoutesGraph, edgeStyle } from './sky.js';
+import { mergeRoutesGraph, edgeStyle, nodeColor } from './sky.js';
 
 /** Interleave node names and labelled arrows: ["A", "— spouse of →", "B"]. */
 export function formatPath(resp) {
@@ -108,7 +108,7 @@ function autocomplete(input, list, state) {
   });
 }
 
-/** A Sky | List toggle; returns the buttons' container and calls onChange(mode). */
+/** A Graph | List toggle; returns the buttons' container and calls onChange(mode). */
 function viewToggle(onChange) {
   const wrap = el('div', { class: 'view-toggle', role: 'group', 'aria-label': S.viewLabel });
   const btns = {};
@@ -128,22 +128,57 @@ function skyStage(label) {
   return { canvas, wrap: el('div', { class: 'sky-wrap' }, canvas) };
 }
 
-function legend() {
-  const ul = el('ul', { class: 'legend', 'aria-label': S.legendHeading });
-  for (const [color, text] of [['#ffe9a8', S.keyDistance], ['#c8b6ff', S.keyHub], ['#dbe8ff', S.keyBright]]) {
-    const dot = el('span', { class: 'swatch dot' });
-    dot.style.background = color;
-    ul.append(el('li', {}, dot, text));
+/**
+ * Key to the graph: node levels, then line styles. Level rows (not the selected person's)
+ * highlight that level while hovered or focused, and stay highlighted once clicked.
+ * kind 'routes' names the levels of the two-person graph instead of degrees. Only levels
+ * (and the hub shape) that occur in `nodes` are listed.
+ */
+function legend(kind, onLevel, nodes) {
+  const wrap = el('div', { class: 'legend-wrap' });
+  const levels = el('ul', { class: 'legend', 'aria-label': S.legendLevels });
+  const rows = kind === 'routes'
+    ? [[0, S.routeEnds], [1, S.routeVia], [2, S.routeNear]]
+    : [[0, S.levelSelf], [1, S.level1], [2, S.level2], [3, S.level3]];
+  const present = new Set(nodes.map((n) => n.depth));
+  let pinned = null;
+  const buttons = [];
+  for (const [depth, text] of rows) {
+    if (!present.has(depth)) continue;
+    const swatch = el('span', { class: depth === 0 ? 'swatch node target' : 'swatch node' });
+    swatch.style.background = nodeColor({ depth });
+    if (depth === 0) { levels.append(el('li', {}, swatch, text)); continue; }
+    const btn = el('button', { type: 'button', class: 'key-item', 'aria-pressed': 'false' }, swatch, text);
+    const show = (d) => onLevel(d === null ? pinned : d);
+    btn.addEventListener('mouseenter', () => show(depth));
+    btn.addEventListener('mouseleave', () => show(null));
+    btn.addEventListener('focus', () => show(depth));
+    btn.addEventListener('blur', () => show(null));
+    btn.addEventListener('click', () => {
+      pinned = pinned === depth ? null : depth;
+      buttons.forEach(([d, b]) => b.setAttribute('aria-pressed', String(d === pinned)));
+      onLevel(pinned);
+    });
+    buttons.push([depth, btn]);
+    levels.append(el('li', {}, btn));
   }
+  if (nodes.some((n) => n.hub)) {
+    const hub = el('span', { class: 'swatch node diamond' });
+    hub.style.background = nodeColor({ hub: true });
+    levels.append(el('li', {}, hub, S.keyHub));
+  }
+
+  const lines = el('ul', { class: 'legend', 'aria-label': S.legendLines });
   for (const [type, text] of [['sibling', S.groupFamily], ['spouse', S.groupPartner], ['cast', S.groupWork]]) {
     const st = edgeStyle(type);
     const dash = st.dash.length ? `${st.dash[0]}px ${st.dash[1]}px` : '';
     const swatch = el('span', { class: 'swatch' });
     swatch.style.borderTop = `3px ${st.dash.length && st.dash[0] < 4 ? 'dotted' : st.dash.length ? 'dashed' : 'solid'} ${st.color}`;
     swatch.title = dash;
-    ul.append(el('li', {}, swatch, text));
+    lines.append(el('li', {}, swatch, text));
   }
-  return ul;
+  wrap.append(levels, lines);
+  return wrap;
 }
 
 let webglChecked = null;
@@ -160,7 +195,7 @@ function webglAvailable() {
 }
 
 /**
- * The network sky: WebGL 3D when available, else the 2D canvas. Returns the same
+ * The network graph: WebGL 3D when available, else the 2D canvas. Returns the same
  * API as mountSky immediately; calls made while the 3D module loads are replayed.
  * onMode('3d' | '2d') fires once the choice is made.
  */
@@ -185,7 +220,7 @@ function mountNetworkSky(canvas, opts, onMode) {
         start(() => mountSky3D(canvas, { ...opts, labels: { zoomIn: S.zoomIn, zoomOut: S.zoomOut, fit: S.fitAll } }), '3d');
         return;
       } catch (err) {
-        console.warn('3D sky unavailable, using 2D', err);
+        console.warn('3D graph unavailable, using 2D', err);
         if (dead) return;
         const fresh = canvas.cloneNode(false); // a canvas that failed WebGL setup cannot give a 2D context
         canvas.replaceWith(fresh);
@@ -197,6 +232,7 @@ function mountNetworkSky(canvas, opts, onMode) {
   return {
     setGraph: (...a) => call('setGraph', a),
     setActiveRoute: (...a) => call('setActiveRoute', a),
+    setActiveLevel: (...a) => call('setActiveLevel', a),
     destroy: () => { dead = true; if (impl) impl.destroy(); },
   };
 }
@@ -239,16 +275,16 @@ function renderPath(box, resp, openNetwork, contexts = []) {
 
   const first = routes[0].nodes;
   const { canvas, wrap } = skyStage(S.routesSkyLabel(first[0].name, first[first.length - 1].name, routes.length));
+  const merged = mergeRoutesGraph({ routes }, contexts);
   const routeList = el('ol', { class: 'route-list' });
   const sky = el('div', { class: 'routes-layout' }, wrap, el('div', { class: 'route-side' },
-    el('h4', { text: S.routesHeading }), routeList, el('p', { class: 'hint', text: S.routesHint }), legend()));
+    el('h4', { text: S.routesHeading }), routeList, el('p', { class: 'hint', text: S.routesHint }), legend('routes', (d) => api.setActiveLevel(d), merged.nodes)));
 
   const toggle = viewToggle((mode) => { sky.hidden = mode !== 'sky'; list.hidden = mode !== 'list'; });
   box.append(toggle, sky, list);
 
   const api = mountSky(canvas, { onSelect: (n) => { if (!n.hub) openNetwork(n); } });
   mountInto(box, api);
-  const merged = mergeRoutesGraph({ routes }, contexts);
   api.setGraph(merged);
   let pinned = null;
   routes.forEach((r, i) => {
@@ -306,7 +342,7 @@ function renderNetwork(box, resp, openNetwork, graphResp) {
   const sky = el('div', { class: 'sky-panel' }, wrap);
   let hintEl = null;
   if (g.nodes.length <= 1) sky.append(el('p', { class: 'hint', text: S.noRelationships }));
-  else { hintEl = el('p', { class: 'hint', text: S.skyHint }); sky.append(hintEl, legend()); }
+  else { hintEl = el('p', { class: 'hint', text: S.skyHint }); sky.append(hintEl, legend('network', (d) => api.setActiveLevel(d), g.nodes)); }
   if (g.truncated > 0) sky.append(el('p', { class: 'hint', text: S.moreStars(g.truncated) }));
   const toggle = viewToggle((mode) => { sky.hidden = mode !== 'sky'; list.hidden = mode !== 'list'; });
   box.append(toggle, sky, list);

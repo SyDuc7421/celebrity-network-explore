@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildSky, tick, settle, reheat, hitTest, nodeStyle, nodeColor, edgeStyle,
+  buildSky, tick, settle, reheat, hitTest, nodeStyle, nodeColor, topPeople, placeLabels, edgeStyle,
   ROUTE_COLORS, routeStyle, mergeRoutesGraph,
 } from './sky.js';
 
@@ -258,7 +258,7 @@ test('buildSky counts each node\'s distinct connections as degree', () => {
   assert.equal(buildSky({ nodes: [n(0, 0)], edges: [] }, {}).index.get(0).degree, 0);
 });
 
-test('nodeColor cools with depth; centre is warm and hubs are violet', () => {
+test('nodeColor steps down in lightness with depth and hubs are neutral grey', () => {
   const hex = /^#[0-9a-f]{6}$/i;
   const c = [0, 1, 2, 3, 4].map((d) => nodeColor(n(d, d)));
   assert.ok(c.every((x) => hex.test(x)));
@@ -266,8 +266,25 @@ test('nodeColor cools with depth; centre is warm and hubs are violet', () => {
   assert.equal(c[3], c[4], 'depth 3 and beyond share the coolest colour');
   assert.notEqual(nodeColor(n(9, 1, { hub: true })), nodeColor(n(9, 1)));
   assert.equal(nodeColor(n(9, 2, { context: true })), nodeColor(n(9, 2)));
-  const lum = (h) => parseInt(h.slice(1, 3), 16) + parseInt(h.slice(3, 5), 16) + parseInt(h.slice(5, 7), 16);
-  assert.ok(lum(c[1]) > lum(c[2]) && lum(c[2]) > lum(c[3]), 'farther stars are dimmer');
+  const rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const lum = (h) => { const [r, g, b] = rgb(h); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  assert.ok(lum(c[1]) > lum(c[2]) && lum(c[2]) > lum(c[3]), 'farther nodes are darker');
+  assert.ok(lum(c[1]) - lum(c[2]) > 40 && lum(c[2]) - lum(c[3]) > 40, 'each level is clearly lighter than the next');
+  const hue = (h) => { const [r, g, b] = rgb(h); const mx = Math.max(r, g, b), mn = Math.min(r, g, b); const d = mx - mn || 1;
+    const x = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; return (x * 60 + 360) % 360; };
+  const gap = (a, b) => { const d = Math.abs(hue(a) - hue(b)); return Math.min(d, 360 - d); };
+  assert.ok(gap(c[1], c[2]) > 20 && gap(c[2], c[3]) > 20, 'hue also steps between levels, not just lightness');
+  assert.ok(lum(c[3]) > 85, 'the darkest level still stands out from a dark surface');
+  const hub = nodeColor(n(9, 1, { hub: true }));
+  const ch = [1, 3, 5].map((i) => parseInt(hub.slice(i, i + 2), 16));
+  assert.ok(Math.max(...ch) - Math.min(...ch) < 40, 'hub colour is near-grey so it never reads as a level');
+});
+
+test('nodeStyle: levels differ clearly in size and stay opaque; context fades', () => {
+  const r = [0, 1, 2, 3].map((d) => nodeStyle(n(d, d)).radius);
+  assert.ok(r[0] / r[1] >= 1.4 && r[1] / r[2] >= 1.3 && r[2] / r[3] >= 1.2, `radii ${r}`);
+  assert.ok(nodeStyle(n(1, 3)).alpha >= 0.8, 'deep levels stay readable');
+  assert.ok(nodeStyle(n(2, 1, { context: true })).alpha <= 0.6);
 });
 
 test('nodeStyle: better-connected people are bigger, hubs and unknown degree are not scaled', () => {
@@ -276,4 +293,28 @@ test('nodeStyle: better-connected people are bigger, hubs and unknown degree are
   assert.ok(big.radius > nodeStyle(n(3, 1)).radius && small.radius < nodeStyle(n(3, 1)).radius);
   assert.equal(nodeStyle(n(4, 1, { hub: true, degree: 1 })).radius, nodeStyle(n(5, 1, { hub: true, degree: 90 })).radius);
   assert.ok(nodeStyle(n(6, 2, { degree: 40 })).radius < nodeStyle(n(7, 1, { degree: 1 })).radius + 3, 'degree never outweighs depth by much');
+});
+
+test('topPeople picks the centre plus the best-connected people, never hubs or context', () => {
+  const nodes = [n(0, 0), ...Array.from({ length: 20 }, (_, i) => n(i + 1, 1)), n(50, 1, { hub: true }), n(60, 2, { context: true })];
+  const edges = [];
+  for (let i = 1; i <= 20; i++) edges.push(e(0, i));
+  for (let i = 1; i <= 5; i++) for (let j = 21 - i; j <= 20 && j > i; j++) edges.push(e(i, j, 'cast')); // people 1..5 get extra links
+  for (let i = 1; i <= 20; i++) edges.push(e(50, i, 'cast'), e(60, i, 'cast')); // hub and context touch everyone
+  const sky = buildSky({ nodes, edges }, {});
+  const top = topPeople(sky, 12);
+  assert.equal(top.size, 13);
+  assert.ok(top.has(sky.index.get(0)));
+  assert.ok(!top.has(sky.index.get(50)) && !top.has(sky.index.get(60)));
+  assert.ok([1, 2, 3, 4, 5].every((id) => top.has(sky.index.get(id))), 'the most connected people are in');
+  assert.equal(topPeople(sky, 3).size, 4);
+});
+
+test('placeLabels keeps the first of any overlapping labels and drops the rest', () => {
+  const box = (x, y, w = 60, h = 16) => ({ x, y, w, h });
+  const ok = placeLabels([box(100, 100), box(110, 104), box(100, 130), box(400, 100), box(130, 100)]);
+  assert.deepEqual(ok, [true, false, true, true, false]); // #2 and #5 overlap #1 (boxes are 60 wide); #3 is below it, #4 far away
+  assert.deepEqual(placeLabels([]), []);
+  assert.deepEqual(placeLabels([box(0, 0), box(60, 0)]), [true, true], 'labels that only touch do not overlap');
+  assert.deepEqual(placeLabels([box(0, 0), box(59, 0)]), [true, false]);
 });

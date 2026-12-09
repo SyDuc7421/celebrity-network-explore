@@ -7,6 +7,21 @@ between any two people, e.g. *Alice — cast member in → Big Film — has cast
 Data comes from [Wikidata](https://www.wikidata.org) (CC0): people with an English Wikipedia article, linked by
 family and partner relationships and by shared films, bands and teams. A film/band/team counts as one degree.
 
+## Views
+
+Results open as a night sky: people are stars (the person you picked is the brightest, hubs such as films and
+bands are diamonds), lines are relationships (solid family, dashed partners, dotted work/teams/teachers, also
+named in the key under the sky). A **Sky | List** toggle switches to the plain text version, which has every
+label and number.
+
+- **Network sky**: up to 300 people within two degrees of the chosen person. Click a star to centre on it, drag
+  to pan, scroll to zoom. The sky stays still if your system asks for reduced motion.
+- **Routes sky**: up to five routes between two people that share no person or film/band/team. The shortest is
+  drawn thickest; hover a route in the list beside the sky to highlight it.
+
+API additions: `GET /api/path?from&to&types&k=` (`k` 1–5, default 1; the response keeps the shortest route in
+`degrees/nodes/steps` and adds `routes`) and `GET /api/graph?id&depth&limit&types` (`depth` 1–3, `limit` 1–600).
+
 ## Quickstart
 
 A real sample built from Wikidata (about 2,300 people, see `docs/DEPLOY.md`) is committed in `data/sample/`:
@@ -29,10 +44,10 @@ go run ./cmd/server -data /tmp/cne-data -addr 127.0.0.1:8080   # open http://127
 | `cmd/fetch` | Resumable downloader from the Wikidata Query Service → `entities.jsonl`, `edges.jsonl` |
 | `cmd/build` | JSONL → `graph.bin`, `index.bin`, `meta.json` |
 | `cmd/server` | HTTP server: JSON API + embedded frontend |
-| `internal/graph` | CSR graph, bidirectional shortest path, network stats |
+| `internal/graph` | CSR graph, bidirectional shortest path, alternative routes, neighbourhood subgraph, network stats |
 | `internal/index` | Name index and search |
 | `internal/api` | Handlers, rate limit, cache, timeouts |
-| `web/` | Plain HTML/CSS/JS frontend (English strings in `strings.js`) |
+| `web/` | Plain HTML/CSS/JS frontend (English strings in `strings.js`; `sky.js` layout, `sky-view.js` canvas) |
 
 Design: `docs/superpowers/specs/`. Plan: `docs/superpowers/plans/`. Hosting and data refresh: `docs/DEPLOY.md`.
 
@@ -40,5 +55,5 @@ Design: `docs/superpowers/specs/`. Plan: `docs/superpowers/plans/`. Hosting and 
 
 ```bash
 go test ./...                     # add -short to skip the 2M-node performance test
-node --test web/app_test.mjs
+node --test web/app_test.mjs web/sky_test.mjs
 ```

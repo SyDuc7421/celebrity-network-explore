@@ -13,6 +13,7 @@ import (
 	"github.com/syduc7421/celebrity-network-explore/internal/api"
 	"github.com/syduc7421/celebrity-network-explore/internal/graph"
 	"github.com/syduc7421/celebrity-network-explore/internal/index"
+	"github.com/syduc7421/celebrity-network-explore/web"
 )
 
 func writeData(t *testing.T, dir string) {
@@ -83,5 +84,16 @@ func TestLoadMissingMetaIsTolerated(t *testing.T) {
 	_, _, meta, err := load(dir)
 	if err != nil || meta.Snapshot != "unknown" {
 		t.Fatalf("err=%v meta=%+v, want snapshot \"unknown\"", err, meta)
+	}
+}
+
+func TestStaticServesSkyModules(t *testing.T) {
+	h := newHandler(http.NotFoundHandler(), web.FS)
+	for _, p := range []string{"/sky.js", "/sky-view.js"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", p, nil))
+		if rec.Code != 200 || rec.Body.Len() == 0 {
+			t.Fatalf("GET %s → %d (%d bytes)", p, rec.Code, rec.Body.Len())
+		}
 	}
 }

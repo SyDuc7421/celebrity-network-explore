@@ -28,7 +28,8 @@ function rng(seed) {
 // Edge endpoints in the sky are node objects (a, b).
 export function buildSky(graph, { seed = 1 } = {}) {
   const rand = rng(seed);
-  const src = (graph && graph.nodes) || [];
+  // A hub can share depth 0 with its first member, but only people are centres.
+  const src = ((graph && graph.nodes) || []).map((p) => (p.hub && p.depth < 1 ? { ...p, depth: 1 } : p));
   const centres = src.filter((p) => p.depth === 0).length;
   const nodes = [];
   const index = new Map();

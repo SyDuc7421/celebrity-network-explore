@@ -140,3 +140,12 @@ test('settle runs synchronously for reduced motion and returns > 0', () => {
   assert.ok(settle(sky, 300) > 0);
   assert.ok(finite(sky));
 });
+
+test('a hub reached from the centre is a depth-1 star, never a second centre', () => {
+  const g = { nodes: [n(0, 0), n(1, 1), n(2, 1), n(9, 0, { hub: true })], edges: [e(0, 9, 'cast'), e(1, 9, 'cast')] };
+  const sky = buildSky(g, {});
+  assert.equal(sky.single, true);
+  assert.equal(sky.index.get(9).depth, 1);
+  settle(sky);
+  assert.ok(Math.hypot(sky.index.get(9).x, sky.index.get(9).y) > 20, 'hub must not collapse onto the centre');
+});

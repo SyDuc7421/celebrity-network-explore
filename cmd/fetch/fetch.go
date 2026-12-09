@@ -215,14 +215,9 @@ func (f *Fetcher) fetchPeople(ctx context.Context, cp *checkpoint) error {
 		if err != nil {
 			return err
 		}
-		var lines []any
-		for _, r := range rows {
-			name := r["pLabel"]
-			if name == "" || noLabelRe.MatchString(name) {
-				continue
-			}
-			sl, _ := strconv.Atoi(r["sl"])
-			lines = append(lines, entityLine{QID: qid(r["p"]), Name: name, Desc: r["pDescription"], Sitelinks: sl})
+		lines, err := f.peopleDetails(ctx, page, rows)
+		if err != nil {
+			return err
 		}
 		if err := appendLines(filepath.Join(f.OutDir, entitiesFile), lines); err != nil {
 			return err
@@ -237,6 +232,39 @@ func (f *Fetcher) fetchPeople(ctx context.Context, cp *checkpoint) error {
 		f.logf("people page %d: %d rows", page, len(rows))
 	}
 	return nil
+}
+
+// peopleDetails turns stage-1 rows into entity lines: it looks up labels and
+// descriptions in chunks and drops people without an English Wikipedia
+// article or without an English label (WDQS then returns the bare QID).
+func (f *Fetcher) peopleDetails(ctx context.Context, page int, rows []map[string]string) ([]any, error) {
+	type detail struct{ name, desc string }
+	details := map[string]detail{}
+	for start := 0; start < len(rows); start += f.ChunkSize {
+		end := min(start+f.ChunkSize, len(rows))
+		qids := make([]string, 0, end-start)
+		for _, r := range rows[start:end] {
+			qids = append(qids, qid(r["p"]))
+		}
+		drows, err := f.Q.Query(ctx, detailQuery(page, qids))
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range drows {
+			details[qid(d["p"])] = detail{d["pLabel"], d["pDescription"]}
+		}
+	}
+	var lines []any
+	for _, r := range rows {
+		id := qid(r["p"])
+		d, ok := details[id]
+		if !ok || d.name == "" || noLabelRe.MatchString(d.name) {
+			continue
+		}
+		sl, _ := strconv.Atoi(r["sl"])
+		lines = append(lines, entityLine{QID: id, Name: d.name, Desc: d.desc, Sitelinks: sl})
+	}
+	return lines, nil
 }
 
 func (f *Fetcher) fetchEdges(ctx context.Context, st *state, s edgeSpec) error {

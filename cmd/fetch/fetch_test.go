@@ -22,10 +22,14 @@ type call struct {
 }
 
 type fakeQ struct {
-	mu      sync.Mutex
-	calls   []call
-	handler func(job string, page int) ([]map[string]string, error)
+	mu        sync.Mutex
+	calls     []call
+	handler   func(job string, page int) ([]map[string]string, error)
+	label     func(n int) string // label for people-detail rows; default "Person n"
+	noArticle map[int]bool       // people without an English Wikipedia article
 }
+
+var wdQIDRe = regexp.MustCompile(`wd:Q(\d+)`)
 
 var headerRe = regexp.MustCompile(`# job=(\S+) page=(\d+)`)
 
@@ -38,6 +42,21 @@ func (f *fakeQ) Query(ctx context.Context, q string) ([]map[string]string, error
 	f.mu.Lock()
 	f.calls = append(f.calls, call{m[1], page, q})
 	f.mu.Unlock()
+	if m[1] == "people-detail" { // answer detail lookups from the VALUES list
+		var rows []map[string]string
+		for _, mm := range wdQIDRe.FindAllStringSubmatch(q, -1) {
+			n, _ := strconv.Atoi(mm[1])
+			if f.noArticle[n] {
+				continue
+			}
+			label := fmt.Sprintf("Person %d", n)
+			if f.label != nil {
+				label = f.label(n)
+			}
+			rows = append(rows, map[string]string{"p": uri(mm[0][3:]), "pLabel": label, "pDescription": "desc"})
+		}
+		return rows, nil
+	}
 	return f.handler(m[1], page)
 }
 
@@ -51,11 +70,9 @@ func (f *fakeQ) callsFor(job string) []int {
 	return out
 }
 
+// person is a stage-1 "people" row: QID and sitelink count only.
 func person(i int) map[string]string {
-	return map[string]string{
-		"p": fmt.Sprintf("http://www.wikidata.org/entity/Q%d", i), "pLabel": fmt.Sprintf("Person %d", i),
-		"pDescription": "desc", "sl": strconv.Itoa(100 - i),
-	}
+	return map[string]string{"p": fmt.Sprintf("http://www.wikidata.org/entity/Q%d", i), "sl": strconv.Itoa(100 - i)}
 }
 
 func readLines(t *testing.T, path string) []string {
@@ -196,12 +213,13 @@ func TestFetchQueriesCarryExpectedPatterns(t *testing.T) {
 		}
 		return nil, nil
 	}}
-	f := &Fetcher{Q: q, OutDir: dir, PageSize: 10, ChunkSize: 100, LimitPeople: 1}
+	f := &Fetcher{Q: q, OutDir: dir, PageSize: 10, ChunkSize: 100, LimitPeople: 1, MinSitelinks: 40}
 	if err := f.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string][]string{
-		"people":        {"wd:Q5", "https://en.wikipedia.org/", "wikibase:sitelinks", "ORDER BY"},
+		"people":        {"wd:Q5", "wikibase:sitelinks", "FILTER(?sl >= 40)", "LIMIT 1 OFFSET 0"},
+		"people-detail": {"VALUES", "wd:Q1", "https://en.wikipedia.org/", "wikibase:label"},
 		"edges:spouse":  {"wdt:P26", "VALUES", "wd:Q1"},
 		"edges:cast":    {"wdt:P161", "VALUES"},
 		"edges:member":  {"wdt:P463", "wd:Q215380"},
@@ -238,11 +256,14 @@ func TestFetchSkipsPeopleWithoutEnglishLabel(t *testing.T) {
 	dir := t.TempDir()
 	q := &fakeQ{handler: func(job string, page int) ([]map[string]string, error) {
 		if job == "people" {
-			p := person(1)
-			p["pLabel"] = "Q1" // WDQS returns the QID when there is no English label
-			return []map[string]string{p, person(2)}, nil
+			return []map[string]string{person(1), person(2)}, nil
 		}
 		return nil, nil
+	}, label: func(n int) string {
+		if n == 1 {
+			return "Q1" // WDQS returns the QID when there is no English label
+		}
+		return fmt.Sprintf("Person %d", n)
 	}}
 	f := &Fetcher{Q: q, OutDir: dir, PageSize: 10, ChunkSize: 100, LimitPeople: 2}
 	if err := f.Run(context.Background()); err != nil {
@@ -294,5 +315,50 @@ func TestFetchRefusesTruncatedOutput(t *testing.T) {
 	os.Truncate(filepath.Join(dir, "entities.jsonl"), 3)
 	if err := f.Run(context.Background()); err == nil {
 		t.Fatal("want error when output is shorter than the checkpoint")
+	}
+}
+
+func TestFetchSkipsPeopleWithoutEnglishArticle(t *testing.T) {
+	dir := t.TempDir()
+	q := &fakeQ{handler: func(job string, page int) ([]map[string]string, error) {
+		if job == "people" {
+			return []map[string]string{person(1), person(2), person(3)}, nil
+		}
+		return nil, nil
+	}, noArticle: map[int]bool{2: true}}
+	f := &Fetcher{Q: q, OutDir: dir, PageSize: 10, ChunkSize: 100, LimitPeople: 3}
+	if err := f.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ents := strings.Join(readLines(t, filepath.Join(dir, "entities.jsonl")), "\n")
+	if strings.Contains(ents, `"Q2"`) || !strings.Contains(ents, `"Q1"`) || !strings.Contains(ents, `"Q3"`) {
+		t.Fatalf("entities:\n%s", ents)
+	}
+	if !strings.Contains(ents, `"sitelinks":99`) {
+		t.Fatalf("sitelinks should come from the ranking query:\n%s", ents)
+	}
+}
+
+func TestFetchDetailQueriesAreChunked(t *testing.T) {
+	dir := t.TempDir()
+	q := &fakeQ{handler: func(job string, page int) ([]map[string]string, error) {
+		if job == "people" {
+			var rows []map[string]string
+			for i := 1; i <= 7; i++ {
+				rows = append(rows, person(i))
+			}
+			return rows, nil
+		}
+		return nil, nil
+	}}
+	f := &Fetcher{Q: q, OutDir: dir, PageSize: 10, ChunkSize: 3, LimitPeople: 7}
+	if err := f.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(q.callsFor("people-detail")); n != 3 { // 3+3+1
+		t.Fatalf("detail queries = %d, want 3", n)
+	}
+	if n := len(readLines(t, filepath.Join(dir, "entities.jsonl"))); n != 7 {
+		t.Fatalf("entities = %d, want 7", n)
 	}
 }

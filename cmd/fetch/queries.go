@@ -38,23 +38,39 @@ func header(job string, page int) string { return fmt.Sprintf("# job=%s page=%d\
 
 const labelService = `SERVICE wikibase:label { bd:serviceParam wikibase:language "en" . }`
 
-func peopleQuery(page, offset, limit, minSitelinks int, bySitelinks bool) string {
+// peopleQuery is stage 1: humans with at least minSitelinks sitelinks. It
+// deliberately avoids the English-Wikipedia join and the label service,
+// which time out on WDQS when run over every human.
+//
+// WDQS cannot sort or deeply page all humans within its 60 s limit (measured:
+// ORDER BY and offsets beyond a few thousand time out). In sample mode the
+// query therefore has no ORDER BY and relies on shallow OFFSET pages over a
+// reasonably dense result set (minSitelinks ~40); the sample is "the first N
+// matches", not "the N most famous". Full mode (ORDER BY ?p) is kept for
+// completeness but is not expected to work on WDQS; use the dump instead.
+func peopleQuery(page, offset, limit, minSitelinks int, sample bool) string {
 	var b strings.Builder
 	b.WriteString(header("people", page))
-	b.WriteString("SELECT ?p ?pLabel ?pDescription ?sl WHERE {\n")
+	b.WriteString("SELECT ?p ?sl WHERE {\n")
 	b.WriteString("  ?p wdt:P31 wd:Q5 .\n")
-	b.WriteString("  ?art schema:about ?p ; schema:isPartOf <https://en.wikipedia.org/> .\n")
 	b.WriteString("  ?p wikibase:sitelinks ?sl .\n")
-	if minSitelinks > 0 {
-		fmt.Fprintf(&b, "  FILTER(?sl >= %d)\n", minSitelinks)
-	}
-	b.WriteString("  " + labelService + "\n}\n")
-	if bySitelinks {
-		b.WriteString("ORDER BY DESC(?sl) ?p\n")
-	} else {
+	fmt.Fprintf(&b, "  FILTER(?sl >= %d)\n}\n", max(minSitelinks, 1))
+	if !sample {
 		b.WriteString("ORDER BY ?p\n")
 	}
 	fmt.Fprintf(&b, "LIMIT %d OFFSET %d\n", limit, offset)
+	return b.String()
+}
+
+// detailQuery is stage 2: for a small set of QIDs, keep those with an English
+// Wikipedia article and return their English label and description.
+func detailQuery(page int, qids []string) string {
+	var b strings.Builder
+	b.WriteString(header("people-detail", page))
+	b.WriteString("SELECT ?p ?pLabel ?pDescription WHERE {\n")
+	b.WriteString(values("?p", qids))
+	b.WriteString("  ?art schema:about ?p ; schema:isPartOf <https://en.wikipedia.org/> .\n")
+	b.WriteString("  " + labelService + "\n}\n")
 	return b.String()
 }
 

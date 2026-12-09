@@ -25,7 +25,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	client := &wdqs.Client{Endpoint: wdqs.DefaultEndpoint, UserAgent: *ua, MinInterval: *interval, MaxRetries: 5}
+	client := &wdqs.Client{Endpoint: wdqs.DefaultEndpoint, UserAgent: *ua, MinInterval: *interval, MaxRetries: 5, Logf: log.Printf}
 	f := &Fetcher{Q: client, OutDir: *out, PageSize: *pageSize, ChunkSize: *chunk, LimitPeople: *limit, MinSitelinks: *minSL, Logf: log.Printf}
 	if err := f.Run(ctx); err != nil {
 		log.Fatalf("fetch: %v", err)

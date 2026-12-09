@@ -23,8 +23,9 @@ type Client struct {
 	UserAgent   string
 	HTTP        *http.Client
 	MinInterval time.Duration
-	MaxRetries  int           // retries after the first attempt
-	BaseBackoff time.Duration // default 2s, doubled per retry
+	MaxRetries  int                              // retries after the first attempt
+	BaseBackoff time.Duration                    // default 2s, doubled per retry
+	Logf        func(format string, args ...any) // optional: logs each retry and its cause
 
 	mu   sync.Mutex
 	last time.Time
@@ -89,6 +90,9 @@ func (c *Client) Query(ctx context.Context, sparql string) ([]map[string]string,
 		delay := backoff << attempt
 		if retryAfter >= 0 {
 			delay = retryAfter
+		}
+		if c.Logf != nil {
+			c.Logf("wdqs: attempt %d failed (%v); retrying in %v", attempt+1, err, delay)
 		}
 		if err := sleep(ctx, delay); err != nil {
 			return nil, err

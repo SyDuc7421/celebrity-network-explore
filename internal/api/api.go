@@ -76,6 +76,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/search", s.handleSearch)
 	mux.HandleFunc("GET /api/path", s.cached(s.handlePath))
 	mux.HandleFunc("GET /api/network", s.cached(s.handleNetwork))
+	mux.HandleFunc("GET /api/graph", s.cached(s.handleGraph))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { writeErr(w, http.StatusNotFound, "Not found.") })
 	return recoverMW(s.rateLimitMW(mux))
 }
@@ -220,12 +221,22 @@ func (s *Server) handlePath(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, e.code, e.msg)
 		return
 	}
+	k := 1
+	if raw := r.URL.Query().Get("k"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 5 {
+			writeErr(w, http.StatusBadRequest, `Parameter "k" must be between 1 and 5.`)
+			return
+		}
+		k = n
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.Timeout)
 	defer cancel()
-	var steps []graph.Step
+	var routes [][]graph.Step
 	var serr error
 	if err := s.run(ctx, func() {
-		steps, serr = s.g.ShortestPath(from, to, graph.PathOptions{Types: mask, MaxVisited: s.cfg.MaxVisited})
+		routes, serr = s.g.AlternativeRoutes(from, to, graph.RoutesOptions{
+			PathOptions: graph.PathOptions{Types: mask, MaxVisited: s.cfg.MaxVisited}, K: k})
 	}); err != nil {
 		s.failRun(w, err)
 		return
@@ -241,13 +252,29 @@ func (s *Server) handlePath(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "Internal error.")
 		return
 	}
-	nodes := []Person{s.person(from)}
-	out := []stepJSON{}
-	for _, st := range steps {
-		nodes = append(nodes, s.person(st.To))
-		out = append(out, stepJSON{From: st.From, To: st.To, Type: st.Type.Name(), Label: stepLabel(st.Type, s.g.IsHub(st.From))})
+	out := make([]routeJSON, len(routes))
+	for i, steps := range routes {
+		out[i] = s.route(from, steps)
 	}
-	writeJSON(w, 200, map[string]any{"degrees": graph.Degrees(steps, s.g), "nodes": nodes, "steps": out})
+	writeJSON(w, 200, map[string]any{
+		"degrees": out[0].Degrees, "nodes": out[0].Nodes, "steps": out[0].Steps, "routes": out,
+	})
+}
+
+// routeJSON is one route of /api/path.
+type routeJSON struct {
+	Degrees int        `json:"degrees"`
+	Nodes   []Person   `json:"nodes"`
+	Steps   []stepJSON `json:"steps"`
+}
+
+func (s *Server) route(from graph.NodeID, steps []graph.Step) routeJSON {
+	r := routeJSON{Degrees: graph.Degrees(steps, s.g), Nodes: []Person{s.person(from)}, Steps: []stepJSON{}}
+	for _, st := range steps {
+		r.Nodes = append(r.Nodes, s.person(st.To))
+		r.Steps = append(r.Steps, stepJSON{From: st.From, To: st.To, Type: st.Type.Name(), Label: stepLabel(st.Type, s.g.IsHub(st.From))})
+	}
+	return r
 }
 
 func (s *Server) handleNetwork(w http.ResponseWriter, r *http.Request) {

@@ -7,7 +7,15 @@ between any two people, e.g. *Alice — cast member in → Big Film — has cast
 Data comes from [Wikidata](https://www.wikidata.org) (CC0): people with an English Wikipedia article, linked by
 family and partner relationships and by shared films, bands and teams. A film/band/team counts as one degree.
 
-## Quickstart (sample data)
+## Quickstart
+
+A real sample built from Wikidata (about 2,300 people, see `docs/DEPLOY.md`) is committed in `data/sample/`:
+
+```bash
+go run ./cmd/server -data data/sample -addr 127.0.0.1:8080   # open http://127.0.0.1:8080
+```
+
+To build from the tiny hand-made test data instead:
 
 ```bash
 go run ./cmd/build -in testdata/sample -out /tmp/cne-data

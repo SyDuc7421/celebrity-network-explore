@@ -25,7 +25,15 @@ people, not the N most famous**. That is fine for development and for a small pu
 Detail queries cost roughly 0.15 s per person, so 3,000 people take about 10 minutes plus the edge queries.
 Treat the sample numbers below as what one run produced, not as a guarantee.
 
-**Sample run results:** _pending — filled in once the first real fetch finishes._
+**Sample run results (2026-12-09, `-limit-people 3000 -min-sitelinks 40`):** about 30 minutes of fetching produced
+2,332 unique people (3,000 stage-1 rows; unordered paging returned ~22% duplicates, which `cmd/build` drops),
+2,009 hubs with ≥2 members and 6,071 relationship edges; `graph.bin` 136 KB, `index.bin` 635 KB.
+Connectivity of that sample: 1,290 people (55%) have no relationships inside the sample, the largest connected
+group holds 747 people (32%), and random pairs inside it are typically 3–4 degrees apart (histogram of 300 pairs:
+1→8, 2→68, 3→116, 4→73, 5→33, 6→2). Well-known people are present (Barack Obama, Tom Hanks, Albert Einstein) because
+early Wikidata items tend to be famous, but the sample is sparse: most of a person's relatives and co-stars are
+not in it. Growing the sample by also fetching the *neighbours* of the people already fetched would improve
+connectivity and is not implemented.
 
 ### Full dataset (route 3: the Wikidata dump)
 

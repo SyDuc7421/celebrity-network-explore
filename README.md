@@ -14,9 +14,12 @@ bands are diamonds), lines are relationships (solid family, dashed partners, dot
 named in the key under the sky). A **Sky | List** toggle switches to the plain text version, which has every
 label and number.
 
-- **Network sky**: up to 300 people within two degrees of the chosen person. Click a star to centre on it, drag
-  to pan, scroll to zoom. The sky stays still if your system asks for reduced motion.
-- **Routes sky**: up to five routes between two people that share no person or film/band/team. The shortest is
+- **Network sky**: up to 300 people within two degrees of the chosen person, drawn in 3D with WebGL
+  ([three.js](https://threejs.org), vendored in `web/vendor/three/`). Drag space to rotate, scroll to zoom,
+  right-drag to pan, drag a star to move it (double-click to release it), click a star to centre on it. It falls
+  back to a flat 2D canvas when WebGL is unavailable or your system asks for reduced motion; add `?view=2d` to the
+  URL to force that.
+- **Routes sky** (always 2D, where routes read best): up to five routes between two people that share no person or film/band/team. The shortest is
   drawn thickest; hover a route in the list beside the sky to highlight it.
 
 API additions: `GET /api/path?from&to&types&k=` (`k` 1–5, default 1; the response keeps the shortest route in
@@ -47,7 +50,7 @@ go run ./cmd/server -data /tmp/cne-data -addr 127.0.0.1:8080   # open http://127
 | `internal/graph` | CSR graph, bidirectional shortest path, alternative routes, neighbourhood subgraph, network stats |
 | `internal/index` | Name index and search |
 | `internal/api` | Handlers, rate limit, cache, timeouts |
-| `web/` | Plain HTML/CSS/JS frontend (English strings in `strings.js`; `sky.js` layout, `sky-view.js` canvas) |
+| `web/` | Plain HTML/CSS/JS frontend, no build step (English strings in `strings.js`; `sky.js` layout, `sky-3d.js` WebGL view, `sky-view.js` 2D canvas, `vendor/three` three.js 0.187.0) |
 
 Design: `docs/superpowers/specs/`. Plan: `docs/superpowers/plans/`. Hosting and data refresh: `docs/DEPLOY.md`.
 

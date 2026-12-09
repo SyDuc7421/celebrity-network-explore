@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildSky, tick, settle, reheat, hitTest, nodeStyle, edgeStyle,
+  buildSky, tick, settle, reheat, hitTest, nodeStyle, nodeColor, edgeStyle,
   ROUTE_COLORS, routeStyle, mergeRoutesGraph,
 } from './sky.js';
 
@@ -148,4 +148,132 @@ test('a hub reached from the centre is a depth-1 star, never a second centre', (
   assert.equal(sky.index.get(9).depth, 1);
   settle(sky);
   assert.ok(Math.hypot(sky.index.get(9).x, sky.index.get(9).y) > 20, 'hub must not collapse onto the centre');
+});
+
+// ---- 3D layout (dims: 3) ----------------------------------------------------
+
+const radius3 = (p) => Math.hypot(p.x, p.y, p.z);
+const avgRadius = (sky, d) => {
+  const ns = sky.nodes.filter((p) => p.depth === d);
+  return ns.reduce((s, p) => s + radius3(p), 0) / ns.length;
+};
+const finite3 = (sky) => sky.nodes.every((p) => ['x', 'y', 'z', 'vx', 'vy', 'vz'].every((k) => Number.isFinite(p[k])));
+
+test('2D mode (the default) keeps every node on the z=0 plane', () => {
+  const sky = buildSky(star(40), { seed: 2 });
+  assert.equal(sky.dims, 2);
+  settle(sky);
+  assert.ok(sky.nodes.every((p) => p.z === 0 && p.vz === 0));
+});
+
+test('3D buildSky is deterministic and spreads nodes through all three axes', () => {
+  const a = buildSky(star(40), { seed: 7, dims: 3 });
+  const b = buildSky(star(40), { seed: 7, dims: 3 });
+  assert.equal(a.dims, 3);
+  assert.deepEqual(a.nodes.map((p) => [p.x, p.y, p.z]), b.nodes.map((p) => [p.x, p.y, p.z]));
+  settle(a);
+  const spread = (k) => {
+    const vs = a.nodes.map((p) => p[k]);
+    const mean = vs.reduce((s, v) => s + v, 0) / vs.length;
+    return Math.sqrt(vs.reduce((s, v) => s + (v - mean) ** 2, 0) / vs.length);
+  };
+  assert.ok(spread('z') > 20, `z spread ${spread('z')}`);
+  assert.ok(Math.abs(spread('z') - spread('x')) < spread('x'), 'z is not squashed relative to x');
+});
+
+test('3D settle stays finite for a lone node, coincident nodes and 300 stars', () => {
+  const one = buildSky({ nodes: [n(0, 0)], edges: [] }, { dims: 3 });
+  assert.ok(settle(one) > 0);
+  assert.ok(finite3(one));
+
+  const two = buildSky({ nodes: [n(0, 0), n(1, 1)], edges: [e(0, 1)] }, { dims: 3 });
+  for (const p of two.nodes) { p.x = 5; p.y = 5; p.z = 5; }
+  settle(two);
+  assert.ok(finite3(two));
+  assert.ok(radius3({ x: two.nodes[0].x - two.nodes[1].x, y: two.nodes[0].y - two.nodes[1].y, z: two.nodes[0].z - two.nodes[1].z }) > 1, 'coincident nodes separate');
+
+  const big = buildSky(star(300), { dims: 3 });
+  const used = settle(big, 300);
+  assert.ok(used > 0 && used <= 300);
+  assert.ok(finite3(big));
+});
+
+test('3D: centre sits at the origin and depth shells are ordered by 3D radius', () => {
+  const sky = buildSky(star(60), { seed: 3, dims: 3 });
+  settle(sky);
+  const c = sky.index.get(0);
+  assert.ok(radius3(c) < 1e-6, `centre at ${c.x},${c.y},${c.z}`);
+  assert.ok(avgRadius(sky, 1) < avgRadius(sky, 2), `shell1 ${avgRadius(sky, 1)} vs shell2 ${avgRadius(sky, 2)}`);
+});
+
+test('3D: no two stars collapse onto each other', () => {
+  const sky = buildSky(star(60), { seed: 5, dims: 3 });
+  settle(sky);
+  let min = Infinity;
+  for (let i = 0; i < sky.nodes.length; i++) {
+    for (let j = i + 1; j < sky.nodes.length; j++) {
+      const a = sky.nodes[i], b = sky.nodes[j];
+      min = Math.min(min, Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z));
+    }
+  }
+  assert.ok(min > 4, `closest pair ${min}`);
+});
+
+test('3D routes sky: several centres spread along x on the z=0 plane at build time', () => {
+  const g = { nodes: [n(0, 0), n(1, 0), n(2, 1)], edges: [e(0, 2), e(2, 1)] };
+  const sky = buildSky(g, { dims: 3 });
+  assert.equal(sky.single, false);
+  assert.ok(sky.index.get(0).x < sky.index.get(1).x);
+  assert.equal(sky.index.get(0).z, 0);
+  settle(sky);
+  assert.ok(finite3(sky));
+});
+
+test('a pinned node stays put while its neighbours keep moving', () => {
+  const sky = buildSky(star(20), { seed: 4, dims: 3 });
+  settle(sky);
+  const pinned = sky.index.get(5);
+  pinned.pinned = true;
+  const before = [pinned.x, pinned.y, pinned.z];
+  const other = sky.index.get(6);
+  const otherBefore = [other.x, other.y, other.z];
+  pinned.x += 200; // dragged somewhere far; neighbours must react to the new position
+  before[0] = pinned.x;
+  reheat(sky, 1);
+  tick(sky, 30);
+  assert.deepEqual([pinned.x, pinned.y, pinned.z], before);
+  assert.deepEqual([pinned.vx, pinned.vy, pinned.vz], [0, 0, 0]);
+  assert.notDeepEqual([other.x, other.y, other.z], otherBefore);
+  assert.ok(finite3(sky));
+});
+
+// ---- node design: degree, colour, brightness --------------------------------
+
+test('buildSky counts each node\'s distinct connections as degree', () => {
+  const g = { nodes: [n(0, 0), n(1, 1), n(2, 1), n(3, 2)], edges: [e(0, 1), e(0, 2), e(1, 3), e(0, 1, 'spouse')] };
+  const sky = buildSky(g, {});
+  assert.equal(sky.index.get(0).degree, 2); // two different neighbours, the duplicate pair counts once
+  assert.equal(sky.index.get(1).degree, 2);
+  assert.equal(sky.index.get(3).degree, 1);
+  assert.equal(buildSky({ nodes: [n(0, 0)], edges: [] }, {}).index.get(0).degree, 0);
+});
+
+test('nodeColor cools with depth; centre is warm and hubs are violet', () => {
+  const hex = /^#[0-9a-f]{6}$/i;
+  const c = [0, 1, 2, 3, 4].map((d) => nodeColor(n(d, d)));
+  assert.ok(c.every((x) => hex.test(x)));
+  assert.equal(new Set(c.slice(0, 4)).size, 4, 'one colour per depth');
+  assert.equal(c[3], c[4], 'depth 3 and beyond share the coolest colour');
+  assert.notEqual(nodeColor(n(9, 1, { hub: true })), nodeColor(n(9, 1)));
+  assert.equal(nodeColor(n(9, 2, { context: true })), nodeColor(n(9, 2)));
+  const lum = (h) => parseInt(h.slice(1, 3), 16) + parseInt(h.slice(3, 5), 16) + parseInt(h.slice(5, 7), 16);
+  assert.ok(lum(c[1]) > lum(c[2]) && lum(c[2]) > lum(c[3]), 'farther stars are dimmer');
+});
+
+test('nodeStyle: better-connected people are bigger, hubs and unknown degree are not scaled', () => {
+  const small = nodeStyle(n(1, 1, { degree: 1 })), big = nodeStyle(n(2, 1, { degree: 40 }));
+  assert.ok(big.radius > small.radius);
+  assert.ok(big.radius > nodeStyle(n(3, 1)).radius && small.radius < nodeStyle(n(3, 1)).radius);
+  assert.equal(nodeStyle(n(4, 1, { hub: true, degree: 1 })).radius, nodeStyle(n(5, 1, { hub: true, degree: 90 })).radius);
+  assert.ok(nodeStyle(n(6, 2, { degree: 40 })).radius < nodeStyle(n(7, 1, { degree: 1 })).radius + 3, 'degree never outweighs depth by much');
 });

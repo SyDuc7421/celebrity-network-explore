@@ -1,11 +1,9 @@
 // Canvas drawing and interaction for the night-sky views (browser only; all
 // layout and styling decisions live in sky.js).
-import { buildSky, tick, settle, hitTest, nodeStyle, edgeStyle, routeStyle } from './sky.js';
+import { buildSky, tick, settle, hitTest, nodeStyle, nodeColor, edgeStyle, routeStyle } from './sky.js';
 
 const SURFACE = '#0b1020';
 const INK = '#e8ecff';
-const CENTRE_COLOR = '#ffe9a8';
-const HUB_COLOR = '#c8b6ff';
 const STAR_COUNT = 90;
 
 function bgStars(count) { // deterministic faint background dots in unit coordinates
@@ -73,7 +71,7 @@ export function mountSky(canvas, { onSelect = () => {}, onHover = () => {} } = {
     const faded = active !== null && p.depth > 0 && !p.onActive;
     const tw = reduced ? 1 : 0.85 + 0.15 * Math.sin(now / 700 + p.id * 1.7);
     const alpha = st.alpha * tw * (faded ? 0.45 : 1);
-    const color = p.depth === 0 ? CENTRE_COLOR : p.hub ? HUB_COLOR : INK;
+    const color = nodeColor(p);
     if (st.glow > 0) {
       const g = ctx.createRadialGradient(x, y, 0, x, y, st.glow);
       g.addColorStop(0, `rgba(255,240,200,${0.35 * alpha})`);

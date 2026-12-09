@@ -27,6 +27,10 @@ export function debounce(fn, ms) {
 
 // ---- browser-only code below ------------------------------------------------
 
+// Names must match the data snapshot exactly; chips do nothing if one is missing.
+const EXAMPLE_PAIRS = [['Tom Hanks', 'Keanu Reeves'], ['Taylor Swift', 'Barack Obama']];
+const EXAMPLE_PEOPLE = ['Tom Hanks', 'Taylor Swift'];
+
 async function getJSON(path, params) {
   const url = `${path}?${new URLSearchParams(params)}`;
   const res = await fetch(url);
@@ -51,23 +55,57 @@ function personLabel(p) {
   return p.desc ? `${p.name} — ${p.desc}` : p.name;
 }
 
-/** Attach search-as-you-type suggestions; `state.person` holds the chosen person. */
+/** Attach search-as-you-type suggestions (ARIA combobox: arrows, Enter, Esc); `state.person` holds the chosen person. */
 function autocomplete(input, list, state) {
+  let items = [];
+  let results = [];
+  let active = -1;
+  let seq = 0;
+  const close = () => {
+    seq++;
+    list.replaceChildren();
+    items = [];
+    active = -1;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+  };
+  const choose = (p) => { state.person = p; input.value = p.name; close(); };
+  const mark = (i) => {
+    active = i;
+    items.forEach((li, j) => li.setAttribute('aria-selected', String(j === i)));
+    if (i < 0) { input.removeAttribute('aria-activedescendant'); return; }
+    input.setAttribute('aria-activedescendant', items[i].id);
+    items[i].scrollIntoView({ block: 'nearest' });
+  };
   const search = debounce(async () => {
     const q = input.value.trim();
-    list.replaceChildren();
-    if (!q) return;
+    if (!q) { close(); return; }
+    const mine = ++seq;
     const { ok, body } = await getJSON('/api/search', { q, limit: '8' });
-    if (!ok || !Array.isArray(body)) return;
+    if (mine !== seq || !ok || !Array.isArray(body)) return;
+    list.replaceChildren();
+    items = [];
+    active = -1;
     if (body.length === 0) list.append(el('li', { class: 'empty', text: S.noSuggestions }));
-    for (const p of body) {
-      list.append(el('li', {}, el('button', {
-        type: 'button', text: personLabel(p),
-        onclick: () => { state.person = p; input.value = p.name; list.replaceChildren(); },
-      })));
-    }
+    body.forEach((p, i) => {
+      const li = el('li', { role: 'option', id: `${list.id}-${i}`, 'aria-selected': 'false' },
+        el('span', { class: 'sg-name', text: p.name }), el('span', { class: 'sg-desc', text: p.desc || '' }));
+      li.addEventListener('mousedown', (ev) => { ev.preventDefault(); choose(p); });
+      list.append(li);
+      items.push(li);
+    });
+    input.setAttribute('aria-expanded', 'true');
+    results = body;
   }, 200);
   input.addEventListener('input', () => { state.person = null; search(); });
+  input.addEventListener('blur', close);
+  input.addEventListener('keydown', (ev) => {
+    if (!items.length) return;
+    if (ev.key === 'ArrowDown') { ev.preventDefault(); mark((active + 1) % items.length); }
+    else if (ev.key === 'ArrowUp') { ev.preventDefault(); mark((active - 1 + items.length) % items.length); }
+    else if (ev.key === 'Escape') { close(); }
+    else if (ev.key === 'Enter' && !state.person) { ev.preventDefault(); choose(results[Math.max(active, 0)]); }
+  });
 }
 
 /** A Sky | List toggle; returns the buttons' container and calls onChange(mode). */
@@ -92,6 +130,11 @@ function skyStage(label) {
 
 function legend() {
   const ul = el('ul', { class: 'legend', 'aria-label': S.legendHeading });
+  for (const [color, text] of [['#ffe9a8', S.keyDistance], ['#c8b6ff', S.keyHub], ['#dbe8ff', S.keyBright]]) {
+    const dot = el('span', { class: 'swatch dot' });
+    dot.style.background = color;
+    ul.append(el('li', {}, dot, text));
+  }
   for (const [type, text] of [['sibling', S.groupFamily], ['spouse', S.groupPartner], ['cast', S.groupWork]]) {
     const st = edgeStyle(type);
     const dash = st.dash.length ? `${st.dash[0]}px ${st.dash[1]}px` : '';
@@ -101,6 +144,61 @@ function legend() {
     ul.append(el('li', {}, swatch, text));
   }
   return ul;
+}
+
+let webglChecked = null;
+function webglAvailable() {
+  if (webglChecked === null) {
+    try {
+      const probe = document.createElement('canvas');
+      const gl = probe.getContext('webgl2') || probe.getContext('webgl');
+      webglChecked = !!gl;
+      gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    } catch { webglChecked = false; }
+  }
+  return webglChecked;
+}
+
+/**
+ * The network sky: WebGL 3D when available, else the 2D canvas. Returns the same
+ * API as mountSky immediately; calls made while the 3D module loads are replayed.
+ * onMode('3d' | '2d') fires once the choice is made.
+ */
+function mountNetworkSky(canvas, opts, onMode) {
+  const want3d = webglAvailable()
+    && !(typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches)
+    && new URLSearchParams(location.search).get('view') !== '2d';
+  let impl = null;
+  let dead = false;
+  const queue = [];
+  const call = (m, args) => (impl ? impl[m](...args) : queue.push([m, args]));
+  const start = (make, mode) => {
+    impl = make();
+    queue.splice(0).forEach(([m, args]) => impl[m](...args));
+    onMode(mode);
+  };
+  (async () => {
+    if (want3d) {
+      try {
+        const { mountSky3D } = await import('./sky-3d.js');
+        if (dead) return;
+        start(() => mountSky3D(canvas, { ...opts, labels: { zoomIn: S.zoomIn, zoomOut: S.zoomOut, fit: S.fitAll } }), '3d');
+        return;
+      } catch (err) {
+        console.warn('3D sky unavailable, using 2D', err);
+        if (dead) return;
+        const fresh = canvas.cloneNode(false); // a canvas that failed WebGL setup cannot give a 2D context
+        canvas.replaceWith(fresh);
+        canvas = fresh;
+      }
+    }
+    if (!dead) start(() => mountSky(canvas, opts), '2d');
+  })();
+  return {
+    setGraph: (...a) => call('setGraph', a),
+    setActiveRoute: (...a) => call('setActiveRoute', a),
+    destroy: () => { dead = true; if (impl) impl.destroy(); },
+  };
 }
 
 let activeSky = null;
@@ -206,12 +304,14 @@ function renderNetwork(box, resp, openNetwork, graphResp) {
 
   const { canvas, wrap } = skyStage(S.skyLabel(b.person.name, g.nodes.length));
   const sky = el('div', { class: 'sky-panel' }, wrap);
+  let hintEl = null;
   if (g.nodes.length <= 1) sky.append(el('p', { class: 'hint', text: S.noRelationships }));
-  else sky.append(el('p', { class: 'hint', text: S.skyHint }), legend());
+  else { hintEl = el('p', { class: 'hint', text: S.skyHint }); sky.append(hintEl, legend()); }
   if (g.truncated > 0) sky.append(el('p', { class: 'hint', text: S.moreStars(g.truncated) }));
   const toggle = viewToggle((mode) => { sky.hidden = mode !== 'sky'; list.hidden = mode !== 'list'; });
   box.append(toggle, sky, list);
-  const api = mountSky(canvas, { onSelect: (n) => { if (!n.hub && n.id !== b.person.id) openNetwork(n); } });
+  const api = mountNetworkSky(canvas, { onSelect: (n) => { if (!n.hub && n.id !== b.person.id) openNetwork(n); } },
+    (mode) => { if (hintEl && mode === '3d') hintEl.textContent = S.skyHint3d; });
   mountInto(box, api);
   api.setGraph(g);
 }
@@ -227,11 +327,58 @@ function init() {
   autocomplete($('to'), $('to-list'), to);
   autocomplete($('who'), $('who-list'), who);
 
+  const tabs = [['path', $('tab-path'), $('path-section')], ['network', $('tab-network'), $('network-section')]];
+  function setTab(name, focus = false) {
+    for (const [n, tab, panel] of tabs) {
+      const on = n === name;
+      tab.setAttribute('aria-selected', String(on));
+      tab.tabIndex = on ? 0 : -1;
+      panel.hidden = !on;
+      if (on && focus) tab.focus();
+    }
+  }
+  tabs.forEach(([n, tab], i) => {
+    tab.addEventListener('click', () => setTab(n));
+    tab.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'ArrowRight' && ev.key !== 'ArrowLeft') return;
+      setTab(tabs[(i + 1) % tabs.length][0], true);
+    });
+  });
+
+  $('swap').addEventListener('click', () => {
+    const a = $('from'), b = $('to');
+    [a.value, b.value] = [b.value, a.value];
+    [from.person, to.person] = [to.person, from.person];
+  });
+
+  async function resolve(name) {
+    const { ok, body } = await getJSON('/api/search', { q: name, limit: '5' }).catch(() => ({ ok: false }));
+    return ok && Array.isArray(body) ? body.find((p) => p.name === name) || null : null;
+  }
+  function chips(boxId, examples, onPick) {
+    const box = $(boxId);
+    for (const ex of examples) {
+      box.append(el('button', { type: 'button', class: 'chip', text: ex.join(' & '), onclick: () => onPick(ex) }));
+    }
+  }
+  chips('path-examples', EXAMPLE_PAIRS, async ([a, b]) => {
+    const [pa, pb] = await Promise.all([resolve(a), resolve(b)]);
+    if (!pa || !pb) return;
+    from.person = pa; to.person = pb;
+    $('from').value = pa.name; $('to').value = pb.name;
+    $('path-form').requestSubmit();
+  });
+  chips('network-examples', EXAMPLE_PEOPLE.map((n) => [n]), async ([n]) => {
+    const p = await resolve(n);
+    if (p) showNetwork(p);
+  });
+
   async function showNetwork(person) {
+    setTab('network');
     $('who').value = person.name;
     who.person = person;
     $('network-result').textContent = S.searching;
-    const types = $('ntypes').value;
+    const types = $('network-form').elements.ntypes.value;
     const [resp, graphResp] = await Promise.all([
       getJSON('/api/network', { id: person.id, types }).catch(() => ({ ok: false })),
       getJSON('/api/graph', { id: person.id, depth: '2', limit: '300', types }).catch(() => ({ ok: false })),
@@ -245,7 +392,7 @@ function init() {
     const box = $('path-result');
     if (!from.person || !to.person) { box.replaceChildren(el('p', { class: 'error', text: S.pickFirst })); return; }
     box.textContent = S.searching;
-    const types = $('types').value;
+    const types = $('path-form').elements.types.value;
     const resp = await getJSON('/api/path', { from: from.person.id, to: to.person.id, types, k: '5' }).catch(() => ({ ok: false }));
     let contexts = [];
     if (resp.ok && resp.body && !resp.body.error) {

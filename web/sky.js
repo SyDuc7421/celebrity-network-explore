@@ -26,7 +26,9 @@ function rng(seed) {
 
 // graph: {nodes:[{id,name,desc,hub,depth,context?}], edges:[{from,to,type,label,route?}]}.
 // Edge endpoints in the sky are node objects (a, b).
-export function buildSky(graph, { seed = 1 } = {}) {
+// dims 2 keeps everything on the z=0 plane (the canvas view); dims 3 spreads stars
+// through space (the WebGL view). Nodes always carry z/vz so both can share code.
+export function buildSky(graph, { seed = 1, dims = 2 } = {}) {
   const rand = rng(seed);
   // A hub can share depth 0 with its first member, but only people are centres.
   const src = ((graph && graph.nodes) || []).map((p) => (p.hub && p.depth < 1 ? { ...p, depth: 1 } : p));
@@ -38,6 +40,7 @@ export function buildSky(graph, { seed = 1 } = {}) {
     if (index.has(p.id)) continue;
     let x;
     let y;
+    let z = 0;
     if (p.depth === 0) {
       // one centre sits on the origin; several (a routes sky) spread left to right
       x = centres === 1 ? 0 : (centreSeen / (centres - 1) - 0.5) * 2 * 220;
@@ -46,10 +49,17 @@ export function buildSky(graph, { seed = 1 } = {}) {
     } else {
       const r = RING_STEP * Math.max(1, p.depth) * (0.8 + 0.4 * rand());
       const th = rand() * Math.PI * 2;
-      x = r * Math.cos(th);
-      y = r * Math.sin(th);
+      if (dims === 3) { // uniform point on a sphere of radius r
+        z = r * (2 * rand() - 1);
+        const rxy = Math.sqrt(Math.max(r * r - z * z, 0));
+        x = rxy * Math.cos(th);
+        y = rxy * Math.sin(th);
+      } else {
+        x = r * Math.cos(th);
+        y = r * Math.sin(th);
+      }
     }
-    const node = { ...p, x, y, vx: 0, vy: 0 };
+    const node = { ...p, x, y, z, vx: 0, vy: 0, vz: 0 };
     nodes.push(node);
     index.set(p.id, node);
   }
@@ -60,7 +70,11 @@ export function buildSky(graph, { seed = 1 } = {}) {
     if (!a || !b || a === b) continue;
     edges.push({ a, b, type: ed.type, label: ed.label, route: ed.route });
   }
-  return { nodes, edges, index, alpha: 1, single: centres === 1 };
+  // Brightness of a star = how many different people it connects to.
+  const seen = new Map(nodes.map((p) => [p, new Set()]));
+  for (const ed of edges) { seen.get(ed.a).add(ed.b); seen.get(ed.b).add(ed.a); }
+  for (const p of nodes) p.degree = seen.get(p).size;
+  return { nodes, edges, index, alpha: 1, single: centres === 1, dims };
 }
 
 const finite = (v) => (Number.isFinite(v) ? v : 0);
@@ -71,21 +85,24 @@ export function tick(sky, steps = 1) {
     const alpha = sky.alpha;
     const fx = new Array(ns.length).fill(0);
     const fy = new Array(ns.length).fill(0);
+    const fz = new Array(ns.length).fill(0);
     for (let i = 0; i < ns.length; i++) {
       for (let j = i + 1; j < ns.length; j++) {
         let dx = ns[j].x - ns[i].x;
         let dy = ns[j].y - ns[i].y;
-        let d2 = dx * dx + dy * dy;
+        let dz = ns[j].z - ns[i].z;
+        let d2 = dx * dx + dy * dy + dz * dz;
         if (d2 < 1e-6) { // coincident: nudge apart in a fixed, index-based direction
           dx = ((i * 7 + j) % 5) - 2 + 0.5;
           dy = ((i + j * 3) % 5) - 2 + 0.5;
-          d2 = dx * dx + dy * dy;
+          dz = sky.dims === 3 ? ((i * 5 + j * 2) % 5) - 2 + 0.5 : 0;
+          d2 = dx * dx + dy * dy + dz * dz;
         }
         d2 = Math.max(d2, 25);
         const d = Math.sqrt(d2);
         const f = (REPULSION / d2) * alpha;
-        fx[i] -= (dx / d) * f; fy[i] -= (dy / d) * f;
-        fx[j] += (dx / d) * f; fy[j] += (dy / d) * f;
+        fx[i] -= (dx / d) * f; fy[i] -= (dy / d) * f; fz[i] -= (dz / d) * f;
+        fx[j] += (dx / d) * f; fy[j] += (dy / d) * f; fz[j] += (dz / d) * f;
       }
     }
     const pos = new Map(ns.map((p, i) => [p, i]));
@@ -94,27 +111,31 @@ export function tick(sky, steps = 1) {
       const j = pos.get(e.b);
       const dx = e.b.x - e.a.x;
       const dy = e.b.y - e.a.y;
-      const d = Math.max(Math.hypot(dx, dy), 1e-3);
+      const dz = e.b.z - e.a.z;
+      const d = Math.max(Math.hypot(dx, dy, dz), 1e-3);
       const len = e.route !== undefined ? SPRING_LEN * 1.3 : SPRING_LEN;
       const f = (d - len) * SPRING_K * (e.route !== undefined ? 2 : 1) * alpha;
-      fx[i] += (dx / d) * f; fy[i] += (dy / d) * f;
-      fx[j] -= (dx / d) * f; fy[j] -= (dy / d) * f;
+      fx[i] += (dx / d) * f; fy[i] += (dy / d) * f; fz[i] += (dz / d) * f;
+      fx[j] -= (dx / d) * f; fy[j] -= (dy / d) * f; fz[j] -= (dz / d) * f;
     }
     ns.forEach((p, i) => {
+      if (p.pinned) { p.vx = 0; p.vy = 0; p.vz = 0; return; } // dragged by the user: still pushes others, never moves
       if (sky.single && p.depth !== undefined) {
-        const r = Math.max(Math.hypot(p.x, p.y), 1e-3);
+        const r = Math.max(Math.hypot(p.x, p.y, p.z), 1e-3);
         const pull = (RING_STEP * p.depth - r) * RING_K * alpha;
-        fx[i] += (p.x / r) * pull; fy[i] += (p.y / r) * pull;
+        fx[i] += (p.x / r) * pull; fy[i] += (p.y / r) * pull; fz[i] += (p.z / r) * pull;
       }
       fx[i] -= p.x * GRAVITY * alpha;
       fy[i] -= p.y * GRAVITY * alpha;
+      fz[i] -= p.z * GRAVITY * alpha;
       let vx = (p.vx + fx[i]) * DAMPING;
       let vy = (p.vy + fy[i]) * DAMPING;
-      const sp = Math.hypot(vx, vy);
-      if (sp > MAX_SPEED) { vx = (vx / sp) * MAX_SPEED; vy = (vy / sp) * MAX_SPEED; }
-      p.vx = finite(vx); p.vy = finite(vy);
-      p.x = finite(p.x + p.vx); p.y = finite(p.y + p.vy);
-      if (sky.single && p.depth === 0) { p.x = 0; p.y = 0; p.vx = 0; p.vy = 0; }
+      let vz = (p.vz + fz[i]) * DAMPING;
+      const sp = Math.hypot(vx, vy, vz);
+      if (sp > MAX_SPEED) { vx = (vx / sp) * MAX_SPEED; vy = (vy / sp) * MAX_SPEED; vz = (vz / sp) * MAX_SPEED; }
+      p.vx = finite(vx); p.vy = finite(vy); p.vz = finite(vz);
+      p.x = finite(p.x + p.vx); p.y = finite(p.y + p.vy); p.z = finite(p.z + p.vz);
+      if (sky.single && p.depth === 0) { p.x = 0; p.y = 0; p.z = 0; p.vx = 0; p.vy = 0; p.vz = 0; }
     });
     sky.alpha *= ALPHA_DECAY;
   }
@@ -135,9 +156,19 @@ export function reheat(sky, alpha = 0.5) {
   sky.alpha = alpha;
 }
 
+// Star colour by distance from the centre, warm to cool like stellar temperature.
+const DEPTH_COLORS = ['#ffe9a8', '#dbe8ff', '#a9b9f0', '#7f8fc8'];
+const HUB_COLOR = '#c8b6ff';
+export function nodeColor(node) {
+  if (node.hub) return HUB_COLOR;
+  return DEPTH_COLORS[Math.min(Math.max(0, node.depth || 0), DEPTH_COLORS.length - 1)];
+}
+
 export function nodeStyle(node) {
   const d = Math.max(0, node.depth || 0);
-  const radius = [10, 6, 4.2, 3][Math.min(d, 3)];
+  // 0.86x for a person with one link up to 1.35x for the best connected (log scale); unknown degree = 1x.
+  const boost = node.hub || node.degree === undefined ? 1 : 0.75 + 0.6 * Math.min(1, Math.log1p(node.degree) / Math.log(40));
+  const radius = [10, 6, 4.2, 3][Math.min(d, 3)] * boost;
   const alpha = [1, 0.9, 0.7, 0.55][Math.min(d, 3)];
   const glow = [26, 14, 8, 4][Math.min(d, 3)];
   const ctx = node.context ? 0.5 : 1;

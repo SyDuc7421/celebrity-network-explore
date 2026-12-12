@@ -9,15 +9,21 @@ family and partner relationships and by shared films, bands and teams. A film/ba
 
 ## Views
 
-Results open as a night sky: people are stars (the person you picked is the brightest, hubs such as films and
-bands are diamonds), lines are relationships (solid family, dashed partners, dotted work/teams/teachers, also
-named in the key under the sky). A **Sky | List** toggle switches to the plain text version, which has every
-label and number.
+Results open as a force-directed graph, drawn with [Sigma.js](https://www.sigmajs.org) (WebGL) on a
+[graphology](https://graphology.github.io) graph and laid out with ForceAtlas2 + noverlap. A circle's size and lightness grow with how many different people it
+is linked to, so the best-connected people are big pale circles near the middle and the long tail is small dim
+dots around them; people with no recorded link to the others drift to the edge. The selected person (or each end
+of a route) is green and films, bands and teams are grey diamonds. Lines are relationships (amber family, pink
+partners, teal work/teams/teachers); click a line style in the key to hide or show that kind of link. Click a
+person to see who they are linked to in the side panel.
+A **Graph | List** toggle switches to the plain text version, which has every label and number.
 
-- **Network sky**: up to 300 people within two degrees of the chosen person. Click a star to centre on it, drag
-  to pan, scroll to zoom. The sky stays still if your system asks for reduced motion.
-- **Routes sky**: up to five routes between two people that share no person or film/band/team. The shortest is
-  drawn thickest; hover a route in the list beside the sky to highlight it.
+- **Network graph**: up to 300 people within two degrees of the chosen person as a flat 2D picture. Drag to pan,
+  scroll or pinch to zoom, find someone with the search box, and open a person's network from the side panel (a trail of
+  visited people lets you step back).
+- **Routes graph**: up to five routes between two people that share no
+  person or film/band/team. The shortest is drawn thickest; hover a route in the list beside the graph to
+  highlight it.
 
 API additions: `GET /api/path?from&to&types&k=` (`k` 1–5, default 1; the response keeps the shortest route in
 `degrees/nodes/steps` and adds `routes`) and `GET /api/graph?id&depth&limit&types` (`depth` 1–3, `limit` 1–600).
@@ -47,7 +53,7 @@ go run ./cmd/server -data /tmp/cne-data -addr 127.0.0.1:8080   # open http://127
 | `internal/graph` | CSR graph, bidirectional shortest path, alternative routes, neighbourhood subgraph, network stats |
 | `internal/index` | Name index and search |
 | `internal/api` | Handlers, rate limit, cache, timeouts |
-| `web/` | Plain HTML/CSS/JS frontend (English strings in `strings.js`; `sky.js` layout, `sky-view.js` canvas) |
+| `web/` | Plain HTML/CSS/JS frontend, no build step (English strings in `strings.js`; `graph-data.js` sizes, colours and edge groups, `graph-view.js` Sigma renderer, `vendor/` sigma, graphology and a bundled layout file, see `vendor/README.md`) |
 
 Design: `docs/superpowers/specs/`. Plan: `docs/superpowers/plans/`. Hosting and data refresh: `docs/DEPLOY.md`.
 
@@ -55,5 +61,5 @@ Design: `docs/superpowers/specs/`. Plan: `docs/superpowers/plans/`. Hosting and 
 
 ```bash
 go test ./...                     # add -short to skip the 2M-node performance test
-node --test web/app_test.mjs web/sky_test.mjs
+node --test web/app_test.mjs web/graph_data_test.mjs
 ```

@@ -1,6 +1,7 @@
 import { S } from './strings.js';
 import { mountGraph } from './graph-view.js';
-import { mergeRoutesGraph, edgeStyle, edgeGroup, nodeColor } from './graph-data.js';
+import { mountMetro } from './metro-view.js';
+import { edgeStyle, edgeGroup, nodeColor } from './graph-data.js';
 
 /** Interleave node names and labelled arrows: ["A", "— spouse of →", "B"]. */
 export function formatPath(resp) {
@@ -131,9 +132,8 @@ function skyStage(label) {
 /**
  * Key to the graph: what a circle means (colour, size), then line styles. In the line list each
  * relationship group is a button that hides or shows those links (onGroups gets the hidden set).
- * kind 'routes' names the green circles "start and end" instead of "selected person".
  */
-function legend(kind, nodes, onGroups) {
+function legend(nodes, onGroups) {
   const wrap = el('div', { class: 'legend-wrap' });
   const levels = el('ul', { class: 'legend', 'aria-label': S.legendNodes });
   const dot = (cls, bg, size) => {
@@ -142,7 +142,7 @@ function legend(kind, nodes, onGroups) {
     if (size) { sw.style.width = `${size}px`; sw.style.height = `${size}px`; }
     return sw;
   };
-  levels.append(el('li', {}, dot('', nodeColor({ depth: 0 }), 14), kind === 'routes' ? S.routeEnds : S.levelSelf));
+  levels.append(el('li', {}, dot('', nodeColor({ depth: 0 }), 14), S.levelSelf));
   levels.append(el('li', {}, dot('', nodeColor({ depth: 1, degree: 30 }), 20), S.keyMany));
   levels.append(el('li', {}, dot('', nodeColor({ depth: 1, degree: 1 }), 8), S.keyFew));
   if (nodes.some((n) => n.hub)) levels.append(el('li', {}, dot('diamond', nodeColor({ hub: true })), S.keyHub));
@@ -246,7 +246,7 @@ function chainList(body, openNetwork) {
   return chain;
 }
 
-function renderPath(box, resp, openNetwork, contexts = []) {
+function renderPath(box, resp, openNetwork) {
   box.replaceChildren();
   if (activeSky && activeSky.box === box) { activeSky.api.destroy(); activeSky = null; }
   if (!resp.body || resp.body.error || !resp.ok) {
@@ -264,34 +264,41 @@ function renderPath(box, resp, openNetwork, contexts = []) {
   });
 
   const first = routes[0].nodes;
-  const { canvas, wrap } = skyStage(S.routesSkyLabel(first[0].name, first[first.length - 1].name, routes.length));
-  const merged = mergeRoutesGraph({ routes }, contexts);
+  const stage = el('div', { class: 'metro' });
   const routeList = el('ol', { class: 'route-list' });
-  const panel = detailPanel(() => api, { showLevel: false, onOpen: openNetwork });
-  wrap.append(zoomControls(() => api));
-  const sky = el('div', { class: 'graph-layout' }, el('div', { class: 'graph-main' }, graphSearch(() => api, merged.nodes), wrap), el('div', { class: 'side' },
-    el('h4', { text: S.routesHeading }), routeList, el('p', { class: 'hint', text: S.routesHint }), panel.el,
-    legend('routes', merged.nodes, (g) => api.setHiddenGroups(g))));
-
-  const toggle = viewToggle((mode) => { sky.hidden = mode !== 'sky'; list.hidden = mode !== 'list'; if (mode === 'sky') api.resize(); });
-  const showListOnly = () => { sky.hidden = true; toggle.hidden = true; list.hidden = false; }; // no WebGL: the text list still works
+  const sky = el('div', { class: 'routes-stack' }, stage, el('p', { class: 'hint', text: S.routesHint }), routeList);
+  const toggle = viewToggle((mode) => { sky.hidden = mode !== 'sky'; list.hidden = mode !== 'list'; });
   box.append(toggle, sky, list);
 
-  const api = mountGraph(canvas, { onSelect: (n) => panel.show(n), onError: showListOnly });
-  mountInto(box, api);
-  api.setGraph(merged);
   let pinned = null;
+  const items = [];
+  const show = (v) => {
+    const i = v === null ? pinned : v;
+    map.highlight(i);
+    items.forEach((li, k) => li.classList.toggle('on', k === i));
+  };
+  const map = mountMetro(stage, routes, {
+    onOpen: openNetwork,
+    onLane: show,
+    label: S.routesSkyLabel(first[0].name, first[first.length - 1].name, routes.length),
+  });
+  mountInto(box, map);
   routes.forEach((r, i) => {
-    const li = el('li', { class: 'route-item', tabindex: '0' },
+    const via = r.nodes.slice(1, -1).filter((n) => !n.hub).map((n) => n.name);
+    const li = el('li', { class: 'route-item', tabindex: '0', 'aria-pressed': 'false' },
       el('span', { class: 'route-dot', 'data-route': String(i) }),
       el('strong', { text: S.routeN(i + 1, r.degrees) }),
-      el('span', { class: 'route-chain', text: formatPath(r).join(' ') }));
-    const set = (v) => api.setActiveRoute(v === null ? pinned : v);
-    li.addEventListener('mouseenter', () => set(i));
-    li.addEventListener('mouseleave', () => set(null));
-    li.addEventListener('focus', () => set(i));
-    li.addEventListener('blur', () => set(null));
-    li.addEventListener('click', () => { pinned = pinned === i ? null : i; api.setActiveRoute(pinned); });
+      el('span', { class: 'route-chain', text: via.length ? S.routeVia(via) : S.routeDirect }));
+    li.addEventListener('mouseenter', () => show(i));
+    li.addEventListener('mouseleave', () => show(null));
+    li.addEventListener('focus', () => show(i));
+    li.addEventListener('blur', () => show(null));
+    li.addEventListener('click', () => {
+      pinned = pinned === i ? null : i;
+      items.forEach((x, k) => x.setAttribute('aria-pressed', String(k === pinned)));
+      show(null);
+    });
+    items.push(li);
     routeList.append(li);
   });
   box.dataset.routes = String(routes.length);
@@ -346,7 +353,7 @@ function renderNetwork(box, resp, openNetwork, graphResp, trail = []) {
   wrap.append(zoomControls(() => api));
   const side = el('div', { class: 'side' });
   if (g.nodes.length <= 1) side.append(el('p', { class: 'hint', text: S.noRelationships }));
-  else side.append(panel.el, el('p', { class: 'hint', text: S.skyHint }), legend('network', g.nodes, (gr) => api.setHiddenGroups(gr)));
+  else side.append(panel.el, el('p', { class: 'hint', text: S.skyHint }), legend(g.nodes, (gr) => api.setHiddenGroups(gr)));
   if (g.truncated > 0) side.append(el('p', { class: 'hint', text: S.moreStars(g.truncated) }));
   const sky = el('div', { class: 'graph-layout' }, el('div', { class: 'graph-main' }, g.nodes.length > 1 ? graphSearch(() => api, g.nodes) : '', wrap), side);
   const toggle = viewToggle((mode) => { sky.hidden = mode !== 'sky'; list.hidden = mode !== 'list'; if (mode === 'sky') api.resize(); });
@@ -441,13 +448,7 @@ function init() {
     box.textContent = S.searching;
     const types = $('path-form').elements.types.value;
     const resp = await getJSON('/api/path', { from: from.person.id, to: to.person.id, types, k: '5' }).catch(() => ({ ok: false }));
-    let contexts = [];
-    if (resp.ok && resp.body && !resp.body.error) {
-      const ids = [from.person.id, to.person.id];
-      const got = await Promise.all(ids.map((id) => getJSON('/api/graph', { id, depth: '1', limit: '40', types }).catch(() => ({ ok: false }))));
-      contexts = got.filter((g) => g.ok && g.body && !g.body.error).map((g) => g.body);
-    }
-    renderPath(box, resp, (p) => showNetwork(p, true), contexts);
+    renderPath(box, resp, (p) => showNetwork(p, true));
     $('path-section').classList.add('has-result');
   });
 

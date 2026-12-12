@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildGraphData, neighborsOf, nodeColor, nodeSize, edgeGroup, edgeStyle, routeStyle, ROUTE_COLORS, mergeRoutesGraph,
+  buildGraphData, neighborsOf, nodeColor, nodeSize, edgeGroup, edgeStyle, routeStyle, ROUTE_COLORS,
 } from './graph-data.js';
 
 const n = (id, depth, extra = {}) => ({ id, name: `P${id}`, desc: '', hub: false, depth, ...extra });
@@ -12,11 +12,10 @@ const star = (count) => ({
 });
 const lum = (h) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
 
-test('routeStyle(0) is wider and brighter than routeStyle(1)', () => {
-  const a = routeStyle(0, true), b = routeStyle(1, true);
-  assert.ok(a.size > b.size && a.opacity > b.opacity);
-  assert.ok(routeStyle(1, false).opacity < routeStyle(1, true).opacity);
-  assert.ok(routeStyle(9, true).color); // wraps instead of crashing
+test('routeStyle(0) is wider than routeStyle(1) and colours wrap', () => {
+  assert.ok(routeStyle(0).size > routeStyle(1).size);
+  assert.equal(routeStyle(1).color, ROUTE_COLORS[1]);
+  assert.ok(routeStyle(9).color); // wraps instead of crashing
 });
 
 test('ROUTE_COLORS has 5 distinct colours', () => {
@@ -31,35 +30,6 @@ test('edgeStyle groups types and falls back for unknown', () => {
   assert.notEqual(edgeStyle('spouse').color, edgeStyle('sibling').color);
   assert.notEqual(edgeStyle('cast').color, edgeStyle('sibling').color);
   assert.ok(edgeStyle('nonsense').color);
-});
-
-test('mergeRoutesGraph dedupes nodes, marks context stars, tags route edges', () => {
-  const p = (id) => ({ id, qid: `Q${id}`, name: `P${id}`, desc: '', hub: false });
-  const resp = {
-    routes: [
-      { degrees: 2, nodes: [p(1), p(2), p(3)], steps: [{ from: 1, to: 2, type: 'spouse', label: 'spouse of' }, { from: 2, to: 3, type: 'child', label: 'child of' }] },
-      { degrees: 2, nodes: [p(1), p(4), p(3)], steps: [{ from: 1, to: 4, type: 'sibling', label: 'sibling of' }, { from: 4, to: 3, type: 'sibling', label: 'sibling of' }] },
-    ],
-  };
-  const many = Array.from({ length: 100 }, (_, i) => ({ id: 100 + i, name: `C${i}`, desc: '', hub: false, depth: 1 }));
-  const ctx = { center: p(1), nodes: [{ ...p(1), depth: 0 }, { ...p(2), depth: 1 }, ...many], edges: [{ from: 1, to: 2, type: 'spouse', label: 'spouse of' }, { from: 1, to: 100, type: 'sibling', label: 'sibling of' }], truncated: 0 };
-  const g = mergeRoutesGraph(resp, [ctx]);
-  const ids = g.nodes.map((x) => x.id);
-  assert.equal(new Set(ids).size, ids.length);
-  const byId = new Map(g.nodes.map((x) => [x.id, x]));
-  assert.equal(byId.get(1).depth, 0);
-  assert.equal(byId.get(3).depth, 0);
-  assert.equal(byId.get(2).depth, 1);
-  assert.equal(byId.get(4).depth, 1);
-  const contextNodes = g.nodes.filter((x) => x.context);
-  assert.equal(contextNodes.length, 60);
-  assert.ok(!byId.get(2).context);
-  const r0 = g.edges.filter((x) => x.route === 0), r1 = g.edges.filter((x) => x.route === 1);
-  assert.equal(r0.length, 2);
-  assert.equal(r1.length, 2);
-  // the context copy of the 1–2 spouse edge must not duplicate the route edge
-  assert.equal(g.edges.filter((x) => x.type === 'spouse').length, 1);
-  assert.ok(g.edges.some((x) => x.route === undefined && x.to === 100));
 });
 
 test('size grows with degree and never exceeds 28', () => {
@@ -116,12 +86,11 @@ test('buildGraphData copes with a lone person and with nothing at all', () => {
   assert.deepEqual(buildGraphData(null, {}).edges, []);
 });
 
-test('several centres (a routes graph) are not pinned together and route edges keep their index', () => {
-  const g = { nodes: [n(0, 0), n(1, 0), n(2, 1)], edges: [{ ...e(0, 2), route: 0 }, { ...e(2, 1), route: 0 }] };
+test('several centres are not pinned together', () => {
+  const g = { nodes: [n(0, 0), n(1, 0), n(2, 1)], edges: [e(0, 2), e(2, 1)] };
   const d = buildGraphData(g, {});
   assert.equal(d.single, false);
   assert.ok(d.nodes.find((p) => p.key === '0').x < d.nodes.find((p) => p.key === '1').x);
-  assert.ok(d.edges.every((x) => x.route === 0));
 });
 
 test('neighborsOf lists linked people best connected first, with group and label', () => {

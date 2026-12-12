@@ -115,7 +115,7 @@ button.primary.small { padding: 5px 14px; font-size: .9rem; margin-bottom: 4px; 
 .crumbs [aria-current] { color: var(--ink); }
 .key-item.group-item[aria-pressed=false] { opacity: .45; }
 .key-item.group-item[aria-pressed=false] .swatch { opacity: .5; }
-.route-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.route-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 6px; }
 .route-item { display: grid; grid-template-columns: 12px 1fr; gap: 2px 8px; padding: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
 .route-item:hover, .route-item:focus-visible { border-color: var(--muted); }
 .route-item .route-chain { grid-column: 2; font-size: .85rem; color: var(--muted); }
@@ -130,3 +130,33 @@ footer { color: var(--muted); font-size: .85rem; padding: 24px 20px 40px; }
   .field { flex-basis: 100%; max-width: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } }
+
+/* Routes as a transit map (metro-view.js) */
+.metro { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; }
+.metro svg { display: block; margin: 0 auto; }
+.metro .line { fill: none; stroke-linecap: round; }
+.metro .lane { transition: opacity .2s; }
+.metro svg[data-active] .lane:not(.on) { opacity: .14; }
+.metro text { font: 12.5px/1 system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--ink); paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
+.metro .stop.person { cursor: pointer; }
+.metro .stop.person .dot { fill: var(--surface); stroke-width: 3; }
+.metro .stop.person:hover .dot, .metro .stop.person:focus-visible .dot { fill: var(--ink); }
+.metro .stop.end { cursor: pointer; }
+.metro .stop.end text { font: 600 15px/1 var(--serif); }
+.metro .end-dot { fill: #2ee67a; }
+.metro .end-ring { fill: none; stroke: #2ee67a; stroke-opacity: .35; stroke-width: 2; }
+.metro .stop.end:hover .end-ring, .metro .stop.end:focus-visible .end-ring { stroke-opacity: 1; }
+.metro .stop:focus { outline: none; }
+.metro .stop:focus-visible text { text-decoration: underline; }
+.metro .stop.hub rect { fill: var(--panel); stroke-width: 1; stroke-opacity: .7; }
+.metro .stop.hub text { font-size: 11px; font-style: italic; fill: var(--muted); stroke: none; }
+/* the one orchestrated moment: each line is drawn from start to end, then its stations appear */
+.metro .intro .line { stroke-dasharray: 1; stroke-dashoffset: 1; animation: metro-draw .8s cubic-bezier(.3, .7, .3, 1) forwards; animation-delay: calc(var(--i) * 110ms); }
+.metro .intro .lane .stop { opacity: 0; animation: metro-appear .25s ease-out forwards; animation-delay: calc(var(--i) * 110ms + .55s); }
+@keyframes metro-draw { to { stroke-dashoffset: 0; } }
+@keyframes metro-appear { to { opacity: 1; } }
+.route-item.on, .route-item[aria-pressed=true] { border-color: var(--muted); background: var(--raise); }
+@media (prefers-reduced-motion: reduce) {
+  .metro .intro .line { animation: none; stroke-dashoffset: 0; }
+  .metro .intro .lane .stop { animation: none; opacity: 1; }
+}

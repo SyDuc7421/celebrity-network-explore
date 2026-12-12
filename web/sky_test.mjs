@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildSky, tick, settle, reheat, hitTest, nodeStyle, nodeColor, topPeople, placeLabels, edgeStyle,
+  buildSky, tick, settle, reheat, edgeGroup, neighbors, hitTest, nodeStyle, nodeColor, topPeople, placeLabels, edgeStyle,
   ROUTE_COLORS, routeStyle, mergeRoutesGraph,
 } from './sky.js';
 
@@ -75,15 +75,6 @@ test('hitTest returns the nearest node and null when far away', () => {
   assert.equal(hitTest(sky, 500, 500), null);
 });
 
-test('nodeStyle gets dimmer and smaller with depth, hubs are diamonds', () => {
-  const s0 = nodeStyle(n(0, 0)), s1 = nodeStyle(n(1, 1)), s2 = nodeStyle(n(2, 2)), s3 = nodeStyle(n(3, 3));
-  assert.ok(s0.radius > s1.radius && s1.radius > s2.radius && s2.radius >= s3.radius);
-  assert.ok(s0.alpha >= s1.alpha && s1.alpha > s2.alpha && s2.alpha > s3.alpha);
-  assert.equal(nodeStyle(n(4, 1, { hub: true })).shape, 'diamond');
-  assert.notEqual(s1.shape, 'diamond');
-  assert.ok(nodeStyle(n(5, 2, { context: true })).alpha < s2.alpha);
-});
-
 test('routeStyle(0) is wider and brighter than routeStyle(1)', () => {
   const a = routeStyle(0, true), b = routeStyle(1, true);
   assert.ok(a.width > b.width && a.alpha > b.alpha);
@@ -150,103 +141,6 @@ test('a hub reached from the centre is a depth-1 star, never a second centre', (
   assert.ok(Math.hypot(sky.index.get(9).x, sky.index.get(9).y) > 20, 'hub must not collapse onto the centre');
 });
 
-// ---- 3D layout (dims: 3) ----------------------------------------------------
-
-const radius3 = (p) => Math.hypot(p.x, p.y, p.z);
-const avgRadius = (sky, d) => {
-  const ns = sky.nodes.filter((p) => p.depth === d);
-  return ns.reduce((s, p) => s + radius3(p), 0) / ns.length;
-};
-const finite3 = (sky) => sky.nodes.every((p) => ['x', 'y', 'z', 'vx', 'vy', 'vz'].every((k) => Number.isFinite(p[k])));
-
-test('2D mode (the default) keeps every node on the z=0 plane', () => {
-  const sky = buildSky(star(40), { seed: 2 });
-  assert.equal(sky.dims, 2);
-  settle(sky);
-  assert.ok(sky.nodes.every((p) => p.z === 0 && p.vz === 0));
-});
-
-test('3D buildSky is deterministic and spreads nodes through all three axes', () => {
-  const a = buildSky(star(40), { seed: 7, dims: 3 });
-  const b = buildSky(star(40), { seed: 7, dims: 3 });
-  assert.equal(a.dims, 3);
-  assert.deepEqual(a.nodes.map((p) => [p.x, p.y, p.z]), b.nodes.map((p) => [p.x, p.y, p.z]));
-  settle(a);
-  const spread = (k) => {
-    const vs = a.nodes.map((p) => p[k]);
-    const mean = vs.reduce((s, v) => s + v, 0) / vs.length;
-    return Math.sqrt(vs.reduce((s, v) => s + (v - mean) ** 2, 0) / vs.length);
-  };
-  assert.ok(spread('z') > 20, `z spread ${spread('z')}`);
-  assert.ok(Math.abs(spread('z') - spread('x')) < spread('x'), 'z is not squashed relative to x');
-});
-
-test('3D settle stays finite for a lone node, coincident nodes and 300 stars', () => {
-  const one = buildSky({ nodes: [n(0, 0)], edges: [] }, { dims: 3 });
-  assert.ok(settle(one) > 0);
-  assert.ok(finite3(one));
-
-  const two = buildSky({ nodes: [n(0, 0), n(1, 1)], edges: [e(0, 1)] }, { dims: 3 });
-  for (const p of two.nodes) { p.x = 5; p.y = 5; p.z = 5; }
-  settle(two);
-  assert.ok(finite3(two));
-  assert.ok(radius3({ x: two.nodes[0].x - two.nodes[1].x, y: two.nodes[0].y - two.nodes[1].y, z: two.nodes[0].z - two.nodes[1].z }) > 1, 'coincident nodes separate');
-
-  const big = buildSky(star(300), { dims: 3 });
-  const used = settle(big, 300);
-  assert.ok(used > 0 && used <= 300);
-  assert.ok(finite3(big));
-});
-
-test('3D: centre sits at the origin and depth shells are ordered by 3D radius', () => {
-  const sky = buildSky(star(60), { seed: 3, dims: 3 });
-  settle(sky);
-  const c = sky.index.get(0);
-  assert.ok(radius3(c) < 1e-6, `centre at ${c.x},${c.y},${c.z}`);
-  assert.ok(avgRadius(sky, 1) < avgRadius(sky, 2), `shell1 ${avgRadius(sky, 1)} vs shell2 ${avgRadius(sky, 2)}`);
-});
-
-test('3D: no two stars collapse onto each other', () => {
-  const sky = buildSky(star(60), { seed: 5, dims: 3 });
-  settle(sky);
-  let min = Infinity;
-  for (let i = 0; i < sky.nodes.length; i++) {
-    for (let j = i + 1; j < sky.nodes.length; j++) {
-      const a = sky.nodes[i], b = sky.nodes[j];
-      min = Math.min(min, Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z));
-    }
-  }
-  assert.ok(min > 4, `closest pair ${min}`);
-});
-
-test('3D routes sky: several centres spread along x on the z=0 plane at build time', () => {
-  const g = { nodes: [n(0, 0), n(1, 0), n(2, 1)], edges: [e(0, 2), e(2, 1)] };
-  const sky = buildSky(g, { dims: 3 });
-  assert.equal(sky.single, false);
-  assert.ok(sky.index.get(0).x < sky.index.get(1).x);
-  assert.equal(sky.index.get(0).z, 0);
-  settle(sky);
-  assert.ok(finite3(sky));
-});
-
-test('a pinned node stays put while its neighbours keep moving', () => {
-  const sky = buildSky(star(20), { seed: 4, dims: 3 });
-  settle(sky);
-  const pinned = sky.index.get(5);
-  pinned.pinned = true;
-  const before = [pinned.x, pinned.y, pinned.z];
-  const other = sky.index.get(6);
-  const otherBefore = [other.x, other.y, other.z];
-  pinned.x += 200; // dragged somewhere far; neighbours must react to the new position
-  before[0] = pinned.x;
-  reheat(sky, 1);
-  tick(sky, 30);
-  assert.deepEqual([pinned.x, pinned.y, pinned.z], before);
-  assert.deepEqual([pinned.vx, pinned.vy, pinned.vz], [0, 0, 0]);
-  assert.notDeepEqual([other.x, other.y, other.z], otherBefore);
-  assert.ok(finite3(sky));
-});
-
 // ---- node design: degree, colour, brightness --------------------------------
 
 test('buildSky counts each node\'s distinct connections as degree', () => {
@@ -256,43 +150,6 @@ test('buildSky counts each node\'s distinct connections as degree', () => {
   assert.equal(sky.index.get(1).degree, 2);
   assert.equal(sky.index.get(3).degree, 1);
   assert.equal(buildSky({ nodes: [n(0, 0)], edges: [] }, {}).index.get(0).degree, 0);
-});
-
-test('nodeColor steps down in lightness with depth and hubs are neutral grey', () => {
-  const hex = /^#[0-9a-f]{6}$/i;
-  const c = [0, 1, 2, 3, 4].map((d) => nodeColor(n(d, d)));
-  assert.ok(c.every((x) => hex.test(x)));
-  assert.equal(new Set(c.slice(0, 4)).size, 4, 'one colour per depth');
-  assert.equal(c[3], c[4], 'depth 3 and beyond share the coolest colour');
-  assert.notEqual(nodeColor(n(9, 1, { hub: true })), nodeColor(n(9, 1)));
-  assert.equal(nodeColor(n(9, 2, { context: true })), nodeColor(n(9, 2)));
-  const rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
-  const lum = (h) => { const [r, g, b] = rgb(h); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
-  assert.ok(lum(c[1]) > lum(c[2]) && lum(c[2]) > lum(c[3]), 'farther nodes are darker');
-  assert.ok(lum(c[1]) - lum(c[2]) > 40 && lum(c[2]) - lum(c[3]) > 40, 'each level is clearly lighter than the next');
-  const hue = (h) => { const [r, g, b] = rgb(h); const mx = Math.max(r, g, b), mn = Math.min(r, g, b); const d = mx - mn || 1;
-    const x = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; return (x * 60 + 360) % 360; };
-  const gap = (a, b) => { const d = Math.abs(hue(a) - hue(b)); return Math.min(d, 360 - d); };
-  assert.ok(gap(c[1], c[2]) > 20 && gap(c[2], c[3]) > 20, 'hue also steps between levels, not just lightness');
-  assert.ok(lum(c[3]) > 85, 'the darkest level still stands out from a dark surface');
-  const hub = nodeColor(n(9, 1, { hub: true }));
-  const ch = [1, 3, 5].map((i) => parseInt(hub.slice(i, i + 2), 16));
-  assert.ok(Math.max(...ch) - Math.min(...ch) < 40, 'hub colour is near-grey so it never reads as a level');
-});
-
-test('nodeStyle: levels differ clearly in size and stay opaque; context fades', () => {
-  const r = [0, 1, 2, 3].map((d) => nodeStyle(n(d, d)).radius);
-  assert.ok(r[0] / r[1] >= 1.4 && r[1] / r[2] >= 1.3 && r[2] / r[3] >= 1.2, `radii ${r}`);
-  assert.ok(nodeStyle(n(1, 3)).alpha >= 0.8, 'deep levels stay readable');
-  assert.ok(nodeStyle(n(2, 1, { context: true })).alpha <= 0.6);
-});
-
-test('nodeStyle: better-connected people are bigger, hubs and unknown degree are not scaled', () => {
-  const small = nodeStyle(n(1, 1, { degree: 1 })), big = nodeStyle(n(2, 1, { degree: 40 }));
-  assert.ok(big.radius > small.radius);
-  assert.ok(big.radius > nodeStyle(n(3, 1)).radius && small.radius < nodeStyle(n(3, 1)).radius);
-  assert.equal(nodeStyle(n(4, 1, { hub: true, degree: 1 })).radius, nodeStyle(n(5, 1, { hub: true, degree: 90 })).radius);
-  assert.ok(nodeStyle(n(6, 2, { degree: 40 })).radius < nodeStyle(n(7, 1, { degree: 1 })).radius + 3, 'degree never outweighs depth by much');
 });
 
 test('topPeople picks the centre plus the best-connected people, never hubs or context', () => {
@@ -317,4 +174,53 @@ test('placeLabels keeps the first of any overlapping labels and drops the rest',
   assert.deepEqual(placeLabels([]), []);
   assert.deepEqual(placeLabels([box(0, 0), box(60, 0)]), [true, true], 'labels that only touch do not overlap');
   assert.deepEqual(placeLabels([box(0, 0), box(59, 0)]), [true, false]);
+});
+
+
+test('edgeGroup and neighbors', () => {
+  assert.equal(edgeGroup('sibling'), 'family');
+  assert.equal(edgeGroup('spouse'), 'partner');
+  assert.equal(edgeGroup('cast'), 'work');
+  assert.equal(edgeGroup('mystery'), 'other');
+  const g = { nodes: [n(0, 0), n(1, 1), n(2, 1)], edges: [e(0, 1, 'spouse'), e(0, 2, 'cast')] };
+  const sky = buildSky(g, {});
+  const nb = neighbors(sky, sky.index.get(0));
+  assert.deepEqual(nb.map((x) => x.group).sort(), ['partner', 'work']);
+  assert.equal(neighbors(sky, sky.index.get(1)).length, 1);
+});
+
+// ---- node encoding ------------------------------------------------------------
+
+const lum = (h) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+
+test('well-connected people are bigger and paler; hubs are diamonds sized by nothing but their kind', () => {
+  const few = n(1, 1, { degree: 1 }), many = n(2, 1, { degree: 40 });
+  assert.ok(nodeStyle(many).radius > nodeStyle(few).radius * 2, 'size grows clearly with degree');
+  assert.ok(nodeStyle(many).radius <= 28, 'size is capped');
+  assert.ok(lum(nodeColor(many)) > lum(nodeColor(few)) + 40, 'lightness grows with degree');
+  assert.ok(/^#[0-9a-f]{6}$/i.test(nodeColor(few)));
+  assert.equal(nodeStyle(n(3, 1, { hub: true })).shape, 'diamond');
+  assert.equal(nodeStyle(many).shape, 'circle');
+  assert.equal(nodeStyle(n(4, 1, { hub: true, degree: 1 })).radius, nodeStyle(n(5, 1, { hub: true, degree: 90 })).radius);
+});
+
+test('the selected person is green, big, and context people are fainter', () => {
+  const c = n(0, 0, { degree: 3 });
+  assert.equal(nodeColor(c), '#2ee67a');
+  assert.ok(nodeStyle(c).radius >= 14);
+  assert.notEqual(nodeColor(n(9, 1)), nodeColor(c));
+  assert.ok(nodeStyle(n(2, 1, { context: true, degree: 5 })).alpha < nodeStyle(n(2, 1, { degree: 5 })).alpha);
+});
+
+test('layout never overlaps circles, even for a crowded hub', () => {
+  const sky = buildSky(star(60), { seed: 5 });
+  settle(sky, 400);
+  let worst = Infinity;
+  for (let i = 0; i < sky.nodes.length; i++) {
+    for (let j = i + 1; j < sky.nodes.length; j++) {
+      const a = sky.nodes[i], b = sky.nodes[j];
+      worst = Math.min(worst, Math.hypot(a.x - b.x, a.y - b.y) - nodeStyle(a).radius - nodeStyle(b).radius);
+    }
+  }
+  assert.ok(worst > -3, `closest pair overlaps by ${-worst}`);
 });

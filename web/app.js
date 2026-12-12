@@ -1,6 +1,6 @@
 import { S } from './strings.js';
 import { mountSky } from './sky-view.js';
-import { mergeRoutesGraph, edgeStyle, nodeColor } from './sky.js';
+import { mergeRoutesGraph, edgeStyle, edgeGroup, nodeColor } from './sky.js';
 
 /** Interleave node names and labelled arrows: ["A", "— spouse of →", "B"]. */
 export function formatPath(resp) {
@@ -129,112 +129,102 @@ function skyStage(label) {
 }
 
 /**
- * Key to the graph: node levels, then line styles. Level rows (not the selected person's)
- * highlight that level while hovered or focused, and stay highlighted once clicked.
- * kind 'routes' names the levels of the two-person graph instead of degrees. Only levels
- * (and the hub shape) that occur in `nodes` are listed.
+ * Key to the graph: what a circle means (colour, size), then line styles. In the line list each
+ * relationship group is a button that hides or shows those links (onGroups gets the hidden set).
+ * kind 'routes' names the green circles "start and end" instead of "selected person".
  */
-function legend(kind, onLevel, nodes) {
+function legend(kind, nodes, onGroups) {
   const wrap = el('div', { class: 'legend-wrap' });
-  const levels = el('ul', { class: 'legend', 'aria-label': S.legendLevels });
-  const rows = kind === 'routes'
-    ? [[0, S.routeEnds], [1, S.routeVia], [2, S.routeNear]]
-    : [[0, S.levelSelf], [1, S.level1], [2, S.level2], [3, S.level3]];
-  const present = new Set(nodes.map((n) => n.depth));
-  let pinned = null;
-  const buttons = [];
-  for (const [depth, text] of rows) {
-    if (!present.has(depth)) continue;
-    const swatch = el('span', { class: depth === 0 ? 'swatch node target' : 'swatch node' });
-    swatch.style.background = nodeColor({ depth });
-    if (depth === 0) { levels.append(el('li', {}, swatch, text)); continue; }
-    const btn = el('button', { type: 'button', class: 'key-item', 'aria-pressed': 'false' }, swatch, text);
-    const show = (d) => onLevel(d === null ? pinned : d);
-    btn.addEventListener('mouseenter', () => show(depth));
-    btn.addEventListener('mouseleave', () => show(null));
-    btn.addEventListener('focus', () => show(depth));
-    btn.addEventListener('blur', () => show(null));
-    btn.addEventListener('click', () => {
-      pinned = pinned === depth ? null : depth;
-      buttons.forEach(([d, b]) => b.setAttribute('aria-pressed', String(d === pinned)));
-      onLevel(pinned);
-    });
-    buttons.push([depth, btn]);
-    levels.append(el('li', {}, btn));
-  }
-  if (nodes.some((n) => n.hub)) {
-    const hub = el('span', { class: 'swatch node diamond' });
-    hub.style.background = nodeColor({ hub: true });
-    levels.append(el('li', {}, hub, S.keyHub));
-  }
+  const levels = el('ul', { class: 'legend', 'aria-label': S.legendNodes });
+  const dot = (cls, bg, size) => {
+    const sw = el('span', { class: `swatch node ${cls}` });
+    sw.style.background = bg;
+    if (size) { sw.style.width = `${size}px`; sw.style.height = `${size}px`; }
+    return sw;
+  };
+  levels.append(el('li', {}, dot('', nodeColor({ depth: 0 }), 14), kind === 'routes' ? S.routeEnds : S.levelSelf));
+  levels.append(el('li', {}, dot('', nodeColor({ depth: 1, degree: 30 }), 20), S.keyMany));
+  levels.append(el('li', {}, dot('', nodeColor({ depth: 1, degree: 1 }), 8), S.keyFew));
+  if (nodes.some((n) => n.hub)) levels.append(el('li', {}, dot('diamond', nodeColor({ hub: true })), S.keyHub));
 
   const lines = el('ul', { class: 'legend', 'aria-label': S.legendLines });
+  const off = new Set();
   for (const [type, text] of [['sibling', S.groupFamily], ['spouse', S.groupPartner], ['cast', S.groupWork]]) {
-    const st = edgeStyle(type);
-    const dash = st.dash.length ? `${st.dash[0]}px ${st.dash[1]}px` : '';
     const swatch = el('span', { class: 'swatch' });
-    swatch.style.borderTop = `3px ${st.dash.length && st.dash[0] < 4 ? 'dotted' : st.dash.length ? 'dashed' : 'solid'} ${st.color}`;
-    swatch.title = dash;
-    lines.append(el('li', {}, swatch, text));
+    swatch.style.borderTop = `3px solid ${edgeStyle(type).color}`;
+    const group = edgeGroup(type);
+    const btn = el('button', { type: 'button', class: 'key-item group-item', 'aria-pressed': 'true', title: S.filterHint }, swatch, text);
+    btn.addEventListener('click', () => {
+      if (off.has(group)) off.delete(group); else off.add(group);
+      btn.setAttribute('aria-pressed', String(!off.has(group)));
+      onGroups(off);
+    });
+    lines.append(el('li', {}, btn));
   }
   wrap.append(levels, lines);
   return wrap;
 }
 
-let webglChecked = null;
-function webglAvailable() {
-  if (webglChecked === null) {
-    try {
-      const probe = document.createElement('canvas');
-      const gl = probe.getContext('webgl2') || probe.getContext('webgl');
-      webglChecked = !!gl;
-      gl?.getExtension('WEBGL_lose_context')?.loseContext();
-    } catch { webglChecked = false; }
-  }
-  return webglChecked;
+const LEVEL_TEXT = [S.levelSelf, S.level1, S.level2, S.level3];
+
+/** Side panel for the selected node: who they are, a button to open their network, and who they are linked to. */
+function detailPanel(getApi, { centreId, showLevel, onOpen }) {
+  const box = el('section', { class: 'detail', 'aria-live': 'polite', 'aria-label': S.detailLabel });
+  const show = (p) => {
+    box.replaceChildren();
+    if (!p) { box.append(el('p', { class: 'detail-empty', text: S.detailEmpty })); return; }
+    box.append(el('h4', { class: 'detail-name', text: p.name }));
+    if (p.desc) box.append(el('p', { class: 'detail-desc', text: p.desc }));
+    if (p.hub) box.append(el('p', { class: 'detail-level', text: S.keyHub }));
+    else if (showLevel) box.append(el('p', { class: 'detail-level', text: LEVEL_TEXT[Math.min(p.depth, 3)] }));
+    if (!p.hub && p.id !== centreId) {
+      box.append(el('button', { type: 'button', class: 'primary small', text: S.detailOpen, onclick: () => onOpen(p) }));
+    }
+    const groups = { family: [], partner: [], work: [], other: [] };
+    for (const n of getApi().neighbors(p)) groups[n.group].push(n);
+    for (const [g, title] of [['family', S.panelFamily], ['partner', S.panelPartner], ['work', S.panelWork], ['other', S.panelOther]]) {
+      const items = groups[g];
+      if (!items.length) continue;
+      box.append(el('h5', { text: `${title} (${items.length})` }));
+      const ul = el('ul', { class: 'detail-links' });
+      for (const n of items.slice(0, 25)) {
+        ul.append(el('li', {}, el('button', { type: 'button', class: 'link', text: n.other.name, onclick: () => getApi().select(n.other.id) }),
+          n.label ? el('span', { class: 'rel', text: ` ${n.label}` }) : ''));
+      }
+      if (items.length > 25) ul.append(el('li', { class: 'rel', text: S.moreN(items.length - 25) }));
+      box.append(ul);
+    }
+  };
+  show(null);
+  return { el: box, show };
 }
 
-/**
- * The network graph: WebGL 3D when available, else the 2D canvas. Returns the same
- * API as mountSky immediately; calls made while the 3D module loads are replayed.
- * onMode('3d' | '2d') fires once the choice is made.
- */
-function mountNetworkSky(canvas, opts, onMode) {
-  const want3d = webglAvailable()
-    && !(typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches)
-    && new URLSearchParams(location.search).get('view') !== '2d';
-  let impl = null;
-  let dead = false;
-  const queue = [];
-  const call = (m, args) => (impl ? impl[m](...args) : queue.push([m, args]));
-  const start = (make, mode) => {
-    impl = make();
-    queue.splice(0).forEach(([m, args]) => impl[m](...args));
-    onMode(mode);
+/** Zoom buttons laid over the graph. */
+function zoomControls(getApi) {
+  const btn = (text, label, fn) => el('button', { type: 'button', text, 'aria-label': label, title: label, onclick: fn });
+  return el('div', { class: 'sky-ui' },
+    btn('+', S.zoomIn, () => getApi().zoomBy(1.4)),
+    btn('−', S.zoomOut, () => getApi().zoomBy(1 / 1.4)),
+    btn('⤢', S.fitAll, () => getApi().fit()));
+}
+
+/** Find-a-person box above the graph (native datalist suggestions); picking a name selects and centres them. */
+let searchSeq = 0;
+function graphSearch(getApi, nodes) {
+  const id = `graph-find-${++searchSeq}`;
+  const people = nodes.filter((n) => !n.hub);
+  const input = el('input', { type: 'search', list: id, placeholder: S.findInGraph, 'aria-label': S.findInGraph, autocomplete: 'off' });
+  const list = el('datalist', { id });
+  for (const p of people) list.append(el('option', { value: p.name }));
+  const go = () => {
+    const q = input.value.trim().toLowerCase();
+    if (!q) return;
+    const hit = people.find((p) => p.name.toLowerCase() === q) || people.find((p) => p.name.toLowerCase().includes(q));
+    if (hit) getApi().select(hit.id);
   };
-  (async () => {
-    if (want3d) {
-      try {
-        const { mountSky3D } = await import('./sky-3d.js');
-        if (dead) return;
-        start(() => mountSky3D(canvas, { ...opts, labels: { zoomIn: S.zoomIn, zoomOut: S.zoomOut, fit: S.fitAll } }), '3d');
-        return;
-      } catch (err) {
-        console.warn('3D graph unavailable, using 2D', err);
-        if (dead) return;
-        const fresh = canvas.cloneNode(false); // a canvas that failed WebGL setup cannot give a 2D context
-        canvas.replaceWith(fresh);
-        canvas = fresh;
-      }
-    }
-    if (!dead) start(() => mountSky(canvas, opts), '2d');
-  })();
-  return {
-    setGraph: (...a) => call('setGraph', a),
-    setActiveRoute: (...a) => call('setActiveRoute', a),
-    setActiveLevel: (...a) => call('setActiveLevel', a),
-    destroy: () => { dead = true; if (impl) impl.destroy(); },
-  };
+  input.addEventListener('change', go);
+  input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); go(); } });
+  return el('div', { class: 'graph-bar' }, input, list);
 }
 
 let activeSky = null;
@@ -277,13 +267,16 @@ function renderPath(box, resp, openNetwork, contexts = []) {
   const { canvas, wrap } = skyStage(S.routesSkyLabel(first[0].name, first[first.length - 1].name, routes.length));
   const merged = mergeRoutesGraph({ routes }, contexts);
   const routeList = el('ol', { class: 'route-list' });
-  const sky = el('div', { class: 'routes-layout' }, wrap, el('div', { class: 'route-side' },
-    el('h4', { text: S.routesHeading }), routeList, el('p', { class: 'hint', text: S.routesHint }), legend('routes', (d) => api.setActiveLevel(d), merged.nodes)));
+  const panel = detailPanel(() => api, { showLevel: false, onOpen: openNetwork });
+  wrap.append(zoomControls(() => api));
+  const sky = el('div', { class: 'graph-layout' }, el('div', { class: 'graph-main' }, graphSearch(() => api, merged.nodes), wrap), el('div', { class: 'side' },
+    el('h4', { text: S.routesHeading }), routeList, el('p', { class: 'hint', text: S.routesHint }), panel.el,
+    legend('routes', merged.nodes, (g) => api.setHiddenGroups(g))));
 
   const toggle = viewToggle((mode) => { sky.hidden = mode !== 'sky'; list.hidden = mode !== 'list'; });
   box.append(toggle, sky, list);
 
-  const api = mountSky(canvas, { onSelect: (n) => { if (!n.hub) openNetwork(n); } });
+  const api = mountSky(canvas, { onSelect: (n) => panel.show(n) });
   mountInto(box, api);
   api.setGraph(merged);
   let pinned = null;
@@ -303,7 +296,7 @@ function renderPath(box, resp, openNetwork, contexts = []) {
   box.dataset.routes = String(routes.length);
 }
 
-function renderNetwork(box, resp, openNetwork, graphResp) {
+function renderNetwork(box, resp, openNetwork, graphResp, trail = []) {
   box.replaceChildren();
   if (activeSky && activeSky.box === box) { activeSky.api.destroy(); activeSky = null; }
   if (!resp.ok || !resp.body || resp.body.error) {
@@ -311,6 +304,15 @@ function renderNetwork(box, resp, openNetwork, graphResp) {
     return;
   }
   const b = resp.body;
+  if (trail.length > 1) {
+    const crumbs = el('ol', { class: 'crumbs' });
+    trail.forEach((p, i) => {
+      const last = i === trail.length - 1;
+      crumbs.append(el('li', {}, last ? el('span', { 'aria-current': 'page', text: p.name })
+        : el('button', { type: 'button', class: 'link', text: p.name, onclick: () => openNetwork(p) })));
+    });
+    box.append(el('nav', { class: 'crumbs-nav', 'aria-label': S.crumbsLabel }, crumbs));
+  }
   box.append(el('h3', { text: S.networkOf(b.person.name) }));
   if (b.person.desc) box.append(el('p', { class: 'desc', text: b.person.desc }));
 
@@ -339,15 +341,16 @@ function renderNetwork(box, resp, openNetwork, graphResp) {
   if (!g) { list.hidden = false; box.append(list); return; }
 
   const { canvas, wrap } = skyStage(S.skyLabel(b.person.name, g.nodes.length));
-  const sky = el('div', { class: 'sky-panel' }, wrap);
-  let hintEl = null;
-  if (g.nodes.length <= 1) sky.append(el('p', { class: 'hint', text: S.noRelationships }));
-  else { hintEl = el('p', { class: 'hint', text: S.skyHint }); sky.append(hintEl, legend('network', (d) => api.setActiveLevel(d), g.nodes)); }
-  if (g.truncated > 0) sky.append(el('p', { class: 'hint', text: S.moreStars(g.truncated) }));
+  const panel = detailPanel(() => api, { centreId: b.person.id, showLevel: true, onOpen: openNetwork });
+  wrap.append(zoomControls(() => api));
+  const side = el('div', { class: 'side' });
+  if (g.nodes.length <= 1) side.append(el('p', { class: 'hint', text: S.noRelationships }));
+  else side.append(panel.el, el('p', { class: 'hint', text: S.skyHint }), legend('network', g.nodes, (gr) => api.setHiddenGroups(gr)));
+  if (g.truncated > 0) side.append(el('p', { class: 'hint', text: S.moreStars(g.truncated) }));
+  const sky = el('div', { class: 'graph-layout' }, el('div', { class: 'graph-main' }, g.nodes.length > 1 ? graphSearch(() => api, g.nodes) : '', wrap), side);
   const toggle = viewToggle((mode) => { sky.hidden = mode !== 'sky'; list.hidden = mode !== 'list'; });
   box.append(toggle, sky, list);
-  const api = mountNetworkSky(canvas, { onSelect: (n) => { if (!n.hub && n.id !== b.person.id) openNetwork(n); } },
-    (mode) => { if (hintEl && mode === '3d') hintEl.textContent = S.skyHint3d; });
+  const api = mountSky(canvas, { onSelect: (n) => panel.show(n) });
   mountInto(box, api);
   api.setGraph(g);
 }
@@ -406,10 +409,15 @@ function init() {
   });
   chips('network-examples', EXAMPLE_PEOPLE.map((n) => [n]), async ([n]) => {
     const p = await resolve(n);
-    if (p) showNetwork(p);
+    if (p) showNetwork(p, true);
   });
 
-  async function showNetwork(person) {
+  let trail = [];
+  async function showNetwork(person, fresh = false) {
+    const at = trail.findIndex((p) => p.id === person.id);
+    if (fresh || at < 0 && trail.length === 0) trail = [person];
+    else if (at >= 0) trail = trail.slice(0, at + 1);
+    else trail = [...trail, person].slice(-6);
     setTab('network');
     $('who').value = person.name;
     who.person = person;
@@ -419,7 +427,8 @@ function init() {
       getJSON('/api/network', { id: person.id, types }).catch(() => ({ ok: false })),
       getJSON('/api/graph', { id: person.id, depth: '2', limit: '300', types }).catch(() => ({ ok: false })),
     ]);
-    renderNetwork($('network-result'), resp, showNetwork, graphResp);
+    renderNetwork($('network-result'), resp, showNetwork, graphResp, trail);
+    $('network-section').classList.add('has-result');
     $('network-section').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
@@ -436,13 +445,14 @@ function init() {
       const got = await Promise.all(ids.map((id) => getJSON('/api/graph', { id, depth: '1', limit: '40', types }).catch(() => ({ ok: false }))));
       contexts = got.filter((g) => g.ok && g.body && !g.body.error).map((g) => g.body);
     }
-    renderPath(box, resp, showNetwork, contexts);
+    renderPath(box, resp, (p) => showNetwork(p, true), contexts);
+    $('path-section').classList.add('has-result');
   });
 
   $('network-form').addEventListener('submit', (e) => {
     e.preventDefault();
     if (!who.person) { $('network-result').replaceChildren(el('p', { class: 'error', text: S.pickFirst })); return; }
-    showNetwork(who.person);
+    showNetwork(who.person, true);
   });
 
   getJSON('/api/meta', {}).then(({ ok, body }) => {

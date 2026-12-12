@@ -3,5 +3,5 @@ package web
 
 import "embed"
 
-//go:embed index.html app.js sky.js sky-view.js sky-3d.js strings.js style.css vendor
+//go:embed index.html app.js sky.js sky-view.js strings.js style.css
 var FS embed.FS

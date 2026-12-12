@@ -41,7 +41,7 @@ export function mountGraph(container, { onSelect = () => {}, onHover = () => {},
 
   /** Recolour everything for the current selection, route and filter. Fading = blending with the surface. */
   function applyLook() {
-    if (!graph) return;
+    if (!graph || !renderer) return;
     const live = new Set();
     for (const e of data.edges) {
       if (e.route === undefined && hidden.has(e.group)) continue;
@@ -150,7 +150,7 @@ export function mountGraph(container, { onSelect = () => {}, onHover = () => {},
             ],
             edges: [Sigma.DEFAULT_STYLES.edges, { color: { attribute: 'color' }, size: { attribute: 'size' } }],
           },
-          settings: { labelDensity: 0.6, labelRenderedSizeThreshold: 9 },
+          settings: { labelDensity: 0.6, labelRenderedSizeThreshold: 9, allowInvalidContainer: true }, // the List view hides the container; resizing the window then must not throw
         });
       } catch (err) {
         renderer = null;

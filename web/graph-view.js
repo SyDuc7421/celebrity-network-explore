@@ -1,7 +1,7 @@
 // Browser side of the graph: graphology holds the data, ForceAtlas2 + noverlap place it, Sigma draws it.
 // Needs the vendored globals `graphology`, `GraphologyLayouts` and `Sigma` (see index.html).
 // All data and colour decisions live in graph-data.js.
-import { buildGraphData, neighborsOf, routeStyle } from './graph-data.js';
+import { buildGraphData, neighborsOf } from './graph-data.js';
 
 const SURFACE = '#0e1116';
 const MIN_RATIO = 0.03;
@@ -17,7 +17,7 @@ function fade(hex, t) {
 }
 
 /**
- * mountGraph(container, {onSelect, onHover, onError}) → {setGraph, setActiveRoute, setHiddenGroups, select,
+ * mountGraph(container, {onSelect, onHover, onError}) → {setGraph, setHiddenGroups, select,
  * neighbors, zoomBy, fit, resize, destroy}. Callbacks receive {id, name, desc, hub, depth, degree, context}
  * (id is the API id) or null. onError(err) fires if Sigma cannot start (no WebGL).
  */
@@ -26,9 +26,9 @@ export function mountGraph(container, { onSelect = () => {}, onHover = () => {},
   let graph = null;
   let data = null;
   let selected = null; // key of the selected node
-  let around = new Set();
+  let hovered = null; // key under the pointer: previews its neighbours while nothing is selected
+  let centre = null; // key of the person whose network this is
   let hidden = new Set(); // relationship groups switched off
-  let activeRoute = null;
   let destroyed = false;
 
   container.tabIndex = 0;
@@ -39,32 +39,24 @@ export function mountGraph(container, { onSelect = () => {}, onHover = () => {},
     return { id: a.id, name: a.label, desc: a.desc, hub: a.hub, depth: a.depth, degree: a.degree, context: a.context };
   };
 
-  /** Recolour everything for the current selection, route and filter. Fading = blending with the surface. */
+  /** Recolour everything for the focused person and the filter. Fading = blending with the surface. */
   function applyLook() {
     if (!graph || !renderer) return;
+    const focus = selected ?? hovered;
+    const near = focus === null ? null : new Set([focus, ...neighborsOf(data, focus).map((n) => n.key)]);
     const live = new Set();
-    for (const e of data.edges) {
-      if (e.route === undefined && hidden.has(e.group)) continue;
-      live.add(e.source); live.add(e.target);
-    }
-    const onRoute = new Set();
-    if (activeRoute !== null) for (const e of data.edges) if (e.route === activeRoute) { onRoute.add(e.source); onRoute.add(e.target); }
+    for (const e of data.edges) if (!hidden.has(e.group)) { live.add(e.source); live.add(e.target); }
     for (const p of data.nodes) {
-      const faded = (selected !== null && !around.has(p.key) && !(p.depth === 0 && !p.hub))
-        || (p.depth > 0 && !live.has(p.key))
-        || (activeRoute !== null && p.depth > 0 && !onRoute.has(p.key));
+      const faded = (near !== null && !near.has(p.key) && p.key !== centre) || (p.depth > 0 && !live.has(p.key));
       graph.setNodeAttribute(p.key, 'color', faded ? fade(p.color, 0.8) : p.color);
       graph.setNodeAttribute(p.key, 'faded', faded);
-      graph.setNodeAttribute(p.key, 'forceLabel', p.key === selected || (selected !== null && around.has(p.key)) || (p.depth === 0 && !p.hub));
+      graph.setNodeAttribute(p.key, 'forceLabel', p.key === centre || (near !== null && near.has(p.key)));
     }
     for (const e of data.edges) {
       let t;
-      if (e.route !== undefined) {
-        const st = routeStyle(e.route, activeRoute === null || activeRoute === e.route);
-        t = 1 - st.opacity;
-      } else if (hidden.has(e.group)) t = 1;
-      else if (selected !== null) t = e.source === selected || e.target === selected ? 0.05 : 0.9;
-      else t = 0.62;
+      if (hidden.has(e.group)) t = 1;
+      else if (focus !== null) t = e.source === focus || e.target === focus ? 0.05 : 0.9;
+      else t = e.source === centre || e.target === centre ? 0.35 : 0.66; // the selected person's own links read first
       graph.setEdgeAttribute(e.key, 'color', t >= 1 ? SURFACE : fade(e.color, t));
     }
     renderer.refresh({ skipIndexation: true });
@@ -72,11 +64,6 @@ export function mountGraph(container, { onSelect = () => {}, onHover = () => {},
 
   function setSelected(key) {
     selected = key;
-    around = new Set();
-    if (key !== null) {
-      around.add(key);
-      for (const nb of neighborsOf(data, key)) around.add(nb.key);
-    }
     applyLook();
   }
 
@@ -93,13 +80,6 @@ export function mountGraph(container, { onSelect = () => {}, onHover = () => {},
       graph.forEachNode((key, a) => { graph.mergeNodeAttributes(key, { x: a.x * k, y: a.y * k }); });
       noverlap.assign(graph, { maxIterations: 300, settings: { margin: 3, ratio: 1.05 } });
     }
-    if (data.single) { // keep the selected person at the middle of the picture
-      const c = data.nodes.find((p) => p.depth === 0 && !p.hub);
-      if (c) {
-        const { x, y } = graph.getNodeAttributes(c.key);
-        graph.forEachNode((key, a) => { graph.mergeNodeAttributes(key, { x: a.x - x, y: a.y - y }); });
-      }
-    }
   }
 
   /** Camera state that frames `keys` (default: everyone with a link; unlinked people drift to the edge). */
@@ -114,9 +94,14 @@ export function mountGraph(container, { onSelect = () => {}, onHover = () => {},
     return { x: (lo(xs) + hi(xs)) / 2, y: (lo(ys) + hi(ys)) / 2, ratio: Math.min(MAX_RATIO, span * 1.15) };
   }
 
+  /** Frame the linked people; a network is framed around its own person, who stays in the middle. */
   function fitState() {
     const linked = data.nodes.filter((p) => p.degree > 0).map((p) => p.key);
-    return frame(linked.length ? linked : data.nodes.map((p) => p.key));
+    if (centre === null || !linked.length) return frame(linked.length ? linked : data.nodes.map((p) => p.key));
+    const c = renderer.getNodeDisplayData(centre);
+    const ds = linked.map((k) => renderer.getNodeDisplayData(k)).filter(Boolean).map((p) => Math.hypot(p.x - c.x, p.y - c.y)).sort((a, b) => a - b);
+    const reach = Math.max(ds[Math.min(ds.length - 1, Math.floor(ds.length * 0.96))], 0.02);
+    return { x: c.x, y: c.y, ratio: Math.min(MAX_RATIO, reach * 2.2) };
   }
 
   const api = {
@@ -124,15 +109,16 @@ export function mountGraph(container, { onSelect = () => {}, onHover = () => {},
       renderer?.kill();
       renderer = null;
       selected = null;
-      around = new Set();
-      activeRoute = null;
+      hovered = null;
       hidden = new Set();
       data = buildGraphData(g, { seed: 1 });
+      const c = data.single ? data.nodes.find((p) => p.depth === 0 && !p.hub) : null;
+      centre = c ? c.key : null;
       graph = new graphology.Graph({ multi: true });
       for (const p of data.nodes) {
-        graph.addNode(p.key, { x: p.x, y: p.y, size: p.size, color: p.color, label: p.label, id: p.id, desc: p.desc, hub: p.hub, depth: p.depth, context: p.context, degree: p.degree, forceLabel: p.depth === 0 && !p.hub });
+        graph.addNode(p.key, { x: p.x, y: p.y, size: p.size, color: p.color, label: p.label, id: p.id, desc: p.desc, hub: p.hub, depth: p.depth, context: p.context, degree: p.degree, forceLabel: p.key === centre, fixed: p.key === centre }); // ForceAtlas2 leaves fixed nodes in place: the person stays at the origin
       }
-      for (const e of data.edges) graph.addEdgeWithKey(e.key, e.source, e.target, { size: e.size, color: e.color, type: e.type, group: e.group, route: e.route });
+      for (const e of data.edges) graph.addEdgeWithKey(e.key, e.source, e.target, { size: e.size, color: e.color, type: e.type, group: e.group });
       layout();
       try {
         const { sdfCircle, sdfDiamond } = Sigma.rendering;
@@ -143,10 +129,10 @@ export function mountGraph(container, { onSelect = () => {}, onHover = () => {},
             nodes: [
               Sigma.DEFAULT_STYLES.nodes,
               { color: { attribute: 'color' }, size: { attribute: 'size' }, labelColor: '#e8ebf2' },
-              { matchData: 'hub', cases: { true: { shape: 'diamond' } } },
+              { matchData: 'hub', cases: { true: { shape: 'diamond', labelVisibility: 'hidden' } } }, // films, bands, teams are named on hover or when a neighbour is focused
               { matchData: 'forceLabel', cases: { true: { labelVisibility: 'visible' } } },
               { matchData: 'faded', cases: { true: { labelVisibility: 'hidden' } } }, // a faded node has no name competing with the highlighted ones
-              { when: (_a, st) => st.isHovered, then: { labelVisibility: 'visible' } },
+              { when: (_a, st) => st.isHovered, then: { labelVisibility: 'visible', labelColor: SURFACE } }, // Sigma draws a hovered label on a white box
             ],
             edges: [Sigma.DEFAULT_STYLES.edges, { color: { attribute: 'color' }, size: { attribute: 'size' } }],
           },
@@ -160,14 +146,10 @@ export function mountGraph(container, { onSelect = () => {}, onHover = () => {},
       if (destroyed) { renderer.kill(); return; }
       renderer.on('clickNode', ({ node }) => { setSelected(node); onSelect(person(node)); });
       renderer.on('clickStage', () => { if (selected !== null) { setSelected(null); onSelect(null); } });
-      renderer.on('enterNode', ({ node }) => onHover(person(node)));
-      renderer.on('leaveNode', () => onHover(null));
+      renderer.on('enterNode', ({ node }) => { hovered = node; if (selected === null) applyLook(); onHover(person(node)); });
+      renderer.on('leaveNode', () => { hovered = null; if (selected === null) applyLook(); onHover(null); });
       applyLook();
       renderer.getCamera().setState(fitState());
-    },
-    setActiveRoute(i) {
-      activeRoute = i === null || i === undefined ? null : i;
-      applyLook();
     },
     setHiddenGroups(groups) {
       hidden = new Set(groups);

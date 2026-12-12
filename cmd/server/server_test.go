@@ -89,7 +89,7 @@ func TestLoadMissingMetaIsTolerated(t *testing.T) {
 
 func TestStaticServesGraphModulesAndVendorLibs(t *testing.T) {
 	h := newHandler(http.NotFoundHandler(), web.FS)
-	for _, p := range []string{"/graph-data.js", "/graph-view.js", "/vendor/sigma.min.js", "/vendor/graphology.umd.min.js", "/vendor/layouts.min.js"} {
+	for _, p := range []string{"/graph-data.js", "/graph-view.js", "/metro.js", "/metro-view.js", "/vendor/sigma.min.js", "/vendor/graphology.umd.min.js", "/vendor/layouts.min.js"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest("GET", p, nil))
 		if rec.Code != 200 || rec.Body.Len() == 0 {

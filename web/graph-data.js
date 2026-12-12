@@ -59,66 +59,11 @@ export function edgeGroup(type) {
   return GROUP_NAME.get(GROUPS[type]) || 'other';
 }
 
-// Pairwise-separated hues on the dark surface. Route 0 (the shortest) is widest and brightest;
-// `active` false dims a route.
+// Pairwise-separated hues on the dark surface, one per route. Route 0 (the shortest) is widest.
 export const ROUTE_COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b'];
-export function routeStyle(index, active = true) {
+export function routeStyle(index) {
   const i = Math.max(0, index | 0);
-  const base = i === 0 ? 1 : 0.8;
-  return {
-    color: ROUTE_COLORS[i % ROUTE_COLORS.length],
-    size: i === 0 ? 3.4 : 2.2,
-    opacity: active ? base : base * 0.3,
-  };
-}
-
-const pairKey = (a, b, type) => `${Math.min(a, b)}|${Math.max(a, b)}|${type}`;
-
-// Combines /api/path routes with optional /api/graph contexts (one per
-// endpoint) into one graph: endpoints depth 0, other route nodes depth 1,
-// context stars (at most 60 per context) depth 2 and flagged context:true.
-export function mergeRoutesGraph(routesResp, contexts = []) {
-  const routes = (routesResp && routesResp.routes) || [];
-  const nodes = [];
-  const byId = new Map();
-  const edges = [];
-  const seenEdge = new Set();
-  const add = (p, depth, extra = {}) => {
-    if (byId.has(p.id)) return;
-    const node = { id: p.id, qid: p.qid, name: p.name, desc: p.desc, hub: !!p.hub, depth, ...extra };
-    byId.set(p.id, node);
-    nodes.push(node);
-  };
-  const addEdge = (ed, route) => {
-    const k = pairKey(ed.from, ed.to, ed.type);
-    if (seenEdge.has(k)) return;
-    seenEdge.add(k);
-    const out = { from: ed.from, to: ed.to, type: ed.type, label: ed.label };
-    if (route !== undefined) out.route = route;
-    edges.push(out);
-  };
-  if (routes.length) {
-    const first = routes[0].nodes;
-    add(first[0], 0);
-    add(first[first.length - 1], 0);
-  }
-  routes.forEach((r) => r.nodes.forEach((p) => add(p, 1)));
-  routes.forEach((r, i) => r.steps.forEach((st) => addEdge(st, i)));
-  for (const ctx of contexts) {
-    let taken = 0;
-    for (const p of (ctx && ctx.nodes) || []) {
-      if (taken >= 60) break;
-      if (byId.has(p.id)) continue;
-      add(p, 2, { context: true });
-      taken++;
-    }
-  }
-  for (const ctx of contexts) {
-    for (const ed of (ctx && ctx.edges) || []) {
-      if (byId.has(ed.from) && byId.has(ed.to)) addEdge(ed);
-    }
-  }
-  return { nodes, edges };
+  return { color: ROUTE_COLORS[i % ROUTE_COLORS.length], size: i === 0 ? 3.4 : 2.2 };
 }
 
 // graph: {nodes:[{id,name,desc,hub,depth,context?}], edges:[{from,to,type,label,route?}]}.
@@ -158,14 +103,8 @@ export function buildGraphData(graph, { seed = 1 } = {}) {
     if (seenEdge.has(dup)) continue;
     seenEdge.add(dup);
     const out = { key: `e${edges.length}`, source, target, type: ed.type, label: ed.label, group: edgeGroup(ed.type) };
-    if (ed.route !== undefined) {
-      out.route = ed.route;
-      out.color = routeStyle(ed.route).color;
-      out.size = routeStyle(ed.route).size;
-    } else {
-      out.color = edgeStyle(ed.type).color;
-      out.size = 1;
-    }
+    out.color = edgeStyle(ed.type).color;
+    out.size = 1;
     edges.push(out);
     neighbours.get(source).add(target);
     neighbours.get(target).add(source);

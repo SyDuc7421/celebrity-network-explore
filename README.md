@@ -9,7 +9,8 @@ family and partner relationships and by shared films, bands and teams. A film/ba
 
 ## Views
 
-Results open as a force-directed graph. A circle's size and lightness grow with how many different people it
+Results open as a force-directed graph, drawn with [Sigma.js](https://www.sigmajs.org) (WebGL) on a
+[graphology](https://graphology.github.io) graph and laid out with ForceAtlas2 + noverlap. A circle's size and lightness grow with how many different people it
 is linked to, so the best-connected people are big pale circles near the middle and the long tail is small dim
 dots around them; people with no recorded link to the others drift to the edge. The selected person (or each end
 of a route) is green and films, bands and teams are grey diamonds. Lines are relationships (amber family, pink
@@ -17,7 +18,7 @@ partners, teal work/teams/teachers); click a line style in the key to hide or sh
 person to see who they are linked to in the side panel.
 A **Graph | List** toggle switches to the plain text version, which has every label and number.
 
-- **Network graph**: up to 300 people within two degrees of the chosen person on a flat 2D canvas. Drag to pan,
+- **Network graph**: up to 300 people within two degrees of the chosen person as a flat 2D picture. Drag to pan,
   scroll or pinch to zoom, find someone with the search box, and open a person's network from the side panel (a trail of
   visited people lets you step back).
 - **Routes graph**: up to five routes between two people that share no
@@ -52,7 +53,7 @@ go run ./cmd/server -data /tmp/cne-data -addr 127.0.0.1:8080   # open http://127
 | `internal/graph` | CSR graph, bidirectional shortest path, alternative routes, neighbourhood subgraph, network stats |
 | `internal/index` | Name index and search |
 | `internal/api` | Handlers, rate limit, cache, timeouts |
-| `web/` | Plain HTML/CSS/JS frontend, no build step (English strings in `strings.js`; `sky.js` layout and styling, `sky-view.js` 2D canvas) |
+| `web/` | Plain HTML/CSS/JS frontend, no build step (English strings in `strings.js`; `graph-data.js` sizes, colours and edge groups, `graph-view.js` Sigma renderer, `vendor/` sigma, graphology and a bundled layout file, see `vendor/README.md`) |
 
 Design: `docs/superpowers/specs/`. Plan: `docs/superpowers/plans/`. Hosting and data refresh: `docs/DEPLOY.md`.
 
@@ -60,5 +61,5 @@ Design: `docs/superpowers/specs/`. Plan: `docs/superpowers/plans/`. Hosting and 
 
 ```bash
 go test ./...                     # add -short to skip the 2M-node performance test
-node --test web/app_test.mjs web/sky_test.mjs
+node --test web/app_test.mjs web/graph_data_test.mjs
 ```

@@ -54,6 +54,7 @@ export function mountGraph(container, { onSelect = () => {}, onHover = () => {},
         || (p.depth > 0 && !live.has(p.key))
         || (activeRoute !== null && p.depth > 0 && !onRoute.has(p.key));
       graph.setNodeAttribute(p.key, 'color', faded ? fade(p.color, 0.8) : p.color);
+      graph.setNodeAttribute(p.key, 'faded', faded);
       graph.setNodeAttribute(p.key, 'forceLabel', p.key === selected || (selected !== null && around.has(p.key)) || (p.depth === 0 && !p.hub));
     }
     for (const e of data.edges) {
@@ -144,6 +145,7 @@ export function mountGraph(container, { onSelect = () => {}, onHover = () => {},
               { color: { attribute: 'color' }, size: { attribute: 'size' }, labelColor: '#e8ebf2' },
               { matchData: 'hub', cases: { true: { shape: 'diamond' } } },
               { matchData: 'forceLabel', cases: { true: { labelVisibility: 'visible' } } },
+              { matchData: 'faded', cases: { true: { labelVisibility: 'hidden' } } }, // a faded node has no name competing with the highlighted ones
               { when: (_a, st) => st.isHovered, then: { labelVisibility: 'visible' } },
             ],
             edges: [Sigma.DEFAULT_STYLES.edges, { color: { attribute: 'color' }, size: { attribute: 'size' } }],

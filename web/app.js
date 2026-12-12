@@ -1,6 +1,6 @@
 import { S } from './strings.js';
-import { mountSky } from './sky-view.js';
-import { mergeRoutesGraph, edgeStyle, edgeGroup, nodeColor } from './sky.js';
+import { mountGraph } from './graph-view.js';
+import { mergeRoutesGraph, edgeStyle, edgeGroup, nodeColor } from './graph-data.js';
 
 /** Interleave node names and labelled arrows: ["A", "— spouse of →", "B"]. */
 export function formatPath(resp) {
@@ -124,7 +124,7 @@ function viewToggle(onChange) {
 }
 
 function skyStage(label) {
-  const canvas = el('canvas', { class: 'sky-canvas', role: 'img', 'aria-label': label });
+  const canvas = el('div', { class: 'graph-canvas', role: 'img', 'aria-label': label });
   return { canvas, wrap: el('div', { class: 'sky-wrap' }, canvas) };
 }
 
@@ -273,10 +273,11 @@ function renderPath(box, resp, openNetwork, contexts = []) {
     el('h4', { text: S.routesHeading }), routeList, el('p', { class: 'hint', text: S.routesHint }), panel.el,
     legend('routes', merged.nodes, (g) => api.setHiddenGroups(g))));
 
-  const toggle = viewToggle((mode) => { sky.hidden = mode !== 'sky'; list.hidden = mode !== 'list'; });
+  const toggle = viewToggle((mode) => { sky.hidden = mode !== 'sky'; list.hidden = mode !== 'list'; if (mode === 'sky') api.resize(); });
+  const showListOnly = () => { sky.hidden = true; toggle.hidden = true; list.hidden = false; }; // no WebGL: the text list still works
   box.append(toggle, sky, list);
 
-  const api = mountSky(canvas, { onSelect: (n) => panel.show(n) });
+  const api = mountGraph(canvas, { onSelect: (n) => panel.show(n), onError: showListOnly });
   mountInto(box, api);
   api.setGraph(merged);
   let pinned = null;
@@ -348,9 +349,10 @@ function renderNetwork(box, resp, openNetwork, graphResp, trail = []) {
   else side.append(panel.el, el('p', { class: 'hint', text: S.skyHint }), legend('network', g.nodes, (gr) => api.setHiddenGroups(gr)));
   if (g.truncated > 0) side.append(el('p', { class: 'hint', text: S.moreStars(g.truncated) }));
   const sky = el('div', { class: 'graph-layout' }, el('div', { class: 'graph-main' }, g.nodes.length > 1 ? graphSearch(() => api, g.nodes) : '', wrap), side);
-  const toggle = viewToggle((mode) => { sky.hidden = mode !== 'sky'; list.hidden = mode !== 'list'; });
+  const toggle = viewToggle((mode) => { sky.hidden = mode !== 'sky'; list.hidden = mode !== 'list'; if (mode === 'sky') api.resize(); });
+  const showListOnly = () => { sky.hidden = true; toggle.hidden = true; list.hidden = false; }; // no WebGL: the text list still works
   box.append(toggle, sky, list);
-  const api = mountSky(canvas, { onSelect: (n) => panel.show(n) });
+  const api = mountGraph(canvas, { onSelect: (n) => panel.show(n), onError: showListOnly });
   mountInto(box, api);
   api.setGraph(g);
 }
